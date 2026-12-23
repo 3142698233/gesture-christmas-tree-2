@@ -105,10 +105,13 @@ const GestureTree: React.FC = () => {
     engineRef.current?.replay();
     setReplayKey((k) => k + 1);
     const audio = audioRef.current;
-    if (audio && !audio.paused) {
+    if (audio && musicDesiredRef.current) {
       try {
         audio.currentTime = 0;
       } catch {}
+      if (audio.paused) {
+        audio.play().then(() => setMusicOn(true)).catch(() => {});
+      }
     }
   }, []);
 
@@ -139,28 +142,39 @@ const GestureTree: React.FC = () => {
     engineRef.current?.setAutoFireworks(autoFireworks);
   }, [autoFireworks]);
 
-  // ---------- 背景音乐（参考站本地音轨，循环播放；浏览器要求先有交互才能出声） ----------
+  // ---------- 背景音乐（本地音轨，循环播放；默认尝试自动播放，被浏览器拦截时在首次交互后立即补播） ----------
   useEffect(() => {
     const audio = audioRef.current;
     if (!audio) return;
     audio.volume = 0.55;
     let cancelled = false;
+    const events: Array<keyof WindowEventMap> = ['pointerdown', 'touchstart', 'keydown', 'click'];
+    const removeUnlock = () => {
+      events.forEach((ev) => window.removeEventListener(ev, onGesture));
+    };
     const tryPlay = () => {
       if (cancelled || !musicDesiredRef.current || !audio.paused) return;
-      audio
-        .play()
-        .then(() => {
-          if (!cancelled) setMusicOn(true);
-        })
-        .catch(() => {});
+      const p = audio.play();
+      if (!p || typeof p.then !== 'function') return;
+      p.then(() => {
+        if (!cancelled) {
+          setMusicOn(true);
+          removeUnlock();
+        }
+      }).catch(() => {});
     };
-    const onGesture = () => tryPlay();
-    window.addEventListener('pointerdown', onGesture);
-    window.addEventListener('keydown', onGesture);
+    const onGesture = () => {
+      if (!musicDesiredRef.current) return;
+      tryPlay();
+    };
+    // 立即尝试默认播放；若被自动播放策略拦截，则等首次交互解锁声音
+    tryPlay();
+    audio.addEventListener('canplay', tryPlay);
+    events.forEach((ev) => window.addEventListener(ev, onGesture, { passive: true }));
     return () => {
       cancelled = true;
-      window.removeEventListener('pointerdown', onGesture);
-      window.removeEventListener('keydown', onGesture);
+      audio.removeEventListener('canplay', tryPlay);
+      removeUnlock();
     };
   }, []);
 
