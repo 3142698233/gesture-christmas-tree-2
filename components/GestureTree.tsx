@@ -5,6 +5,7 @@ import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import { gsap } from 'gsap';
 import { Landmark, Results } from '../types';
+import { BackgroundMusic } from './music';
 
 const PARTICLE_COUNT = 5000;
 const TREE_HEIGHT = 25;
@@ -100,6 +101,7 @@ const GestureTree: React.FC = () => {
   const [debugInfo, setDebugInfo] = useState({ sec: 0, frames: 0, sends: 0, done: 0, paused: true, readyState: 0 });
   // 当前识别到的手势（显示在角标里）
   const [gestureName, setGestureName] = useState('—');
+  const [musicOn, setMusicOn] = useState(true);
   const gestureNameRef = useRef('—');
   const reportGesture = (g: string) => {
     if (gestureNameRef.current !== g) {
@@ -119,6 +121,8 @@ const GestureTree: React.FC = () => {
   const handsRef = useRef<any>(null);
   const inferenceBusyRef = useRef(false);
   const lastInferenceAtRef = useRef(0);
+  const musicRef = useRef<BackgroundMusic | null>(null);
+  const musicOnRef = useRef(true);
   const isPinchingRef = useRef(true);
   const pinchStrengthRef = useRef(1);
   const rotationTargetRef = useRef({ x: 0, y: 0 });
@@ -1128,6 +1132,34 @@ const GestureTree: React.FC = () => {
     return () => clearInterval(id);
   }, []);
 
+  // 5. 背景音乐：Web Audio 实时合成的八音盒版 Jingle Bells（循环播放）
+  //    浏览器不允许无交互自动出声，所以先尝试 start()，同时监听页面首次点击/按键后再恢复播放
+  useEffect(() => {
+    const music = new BackgroundMusic();
+    musicRef.current = music;
+    music.start(); // 若浏览器允许自动播放则直接响；被拦截时会在首次交互后自动恢复
+
+    const tryAutoStart = () => {
+      if (musicOnRef.current) musicRef.current?.start();
+    };
+    window.addEventListener('pointerdown', tryAutoStart);
+    window.addEventListener('keydown', tryAutoStart);
+    return () => {
+      window.removeEventListener('pointerdown', tryAutoStart);
+      window.removeEventListener('keydown', tryAutoStart);
+      music.dispose();
+      musicRef.current = null;
+    };
+  }, []);
+
+  const toggleMusic = () => {
+    const next = !musicOnRef.current;
+    musicOnRef.current = next;
+    setMusicOn(next);
+    if (next) musicRef.current?.start();
+    else musicRef.current?.pause();
+  };
+
   const badgeText = modelError && !modelReady
     ? 'MODEL ERROR'
     : !modelReady
@@ -1270,6 +1302,18 @@ const GestureTree: React.FC = () => {
             <div className="px-4 py-2 rounded-full border border-purple-500/30 bg-purple-900/30 backdrop-blur-md font-bold text-xs tracking-wider shadow-lg text-purple-300">
               当前主题: {currentTheme}
             </div>
+
+            <button
+              onClick={toggleMusic}
+              className={`
+                pointer-events-auto cursor-pointer px-4 py-2 rounded-full border backdrop-blur-md font-bold text-xs tracking-wider shadow-lg transition-colors
+                ${musicOn
+                  ? 'border-cyan-400/40 bg-cyan-900/30 text-cyan-300 hover:bg-cyan-800/40'
+                  : 'border-white/15 bg-black/40 text-white/50 hover:bg-white/10'}
+              `}
+            >
+              {musicOn ? '🎵 音乐：开' : '🔇 音乐：关'}
+            </button>
             </div>
         </div>
 
