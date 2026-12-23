@@ -52,15 +52,16 @@ const particleFragmentShader = `
     // Only apply golden tint to particles that are already gold/yellow
     float isGold = step(0.5, vColor.r + vColor.g - vColor.b); // Detect gold/yellow colors
     vec3 goldenBoost = vec3(1.0, 0.9, 0.6);
-    vec3 colorBoost = mix(vColor, vColor * goldenBoost, isGold * 0.6); // Only boost gold colors
+    vec3 colorBoost = mix(vColor, vColor * goldenBoost, isGold * 0.25); // Only boost gold colors
     
-    vec3 sparkleColor = colorBoost * (1.0 + combinedTwinkle * 0.8);
+    // 整体压暗一点，避免大量粒子的加色混合叠成一片惨白（看起来像一团太阳）
+    vec3 sparkleColor = colorBoost * (0.72 + combinedTwinkle * 0.38);
     
     // Add inner glow for extra shine (white glow, preserves color)
     float innerGlow = 1.0 - smoothstep(0.0, 0.3, dist);
-    sparkleColor += vec3(1.0, 1.0, 1.0) * innerGlow * 0.3; // White glow, less intense
+    sparkleColor += vec3(1.0, 1.0, 1.0) * innerGlow * 0.10; // White glow, less intense
     
-    alpha *= (0.8 + combinedTwinkle * 0.4);
+    alpha *= (0.62 + combinedTwinkle * 0.28);
     
     gl_FragColor = vec4(sparkleColor, alpha);
   }
@@ -72,19 +73,54 @@ function noise3D(x: number, y: number, z: number): number {
   return n - Math.floor(n);
 }
 
+// MediaPipe 手部关键点连线（21 个关键点的骨架连接关系）
+const HAND_CONNECTIONS: [number, number][] = [
+  [0, 1], [1, 2], [2, 3], [3, 4],
+  [0, 5], [5, 6], [6, 7], [7, 8],
+  [5, 9], [9, 10], [10, 11], [11, 12],
+  [9, 13], [13, 14], [14, 15], [15, 16],
+  [13, 17], [17, 18], [18, 19], [19, 20],
+  [0, 17],
+];
+
 const GestureTree: React.FC = () => {
   const containerRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
+  const previewCanvasRef = useRef<HTMLCanvasElement>(null);
   
   // UI States
   const [cameraStatus, setCameraStatus] = useState<'LOADING' | 'ACTIVE' | 'ERROR'>('LOADING');
   const [interactionState, setInteractionState] = useState<'IDLE' | 'PINCHING'>('IDLE');
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [currentTheme, setCurrentTheme] = useState<string>('经典圣诞');
+  const [modelReady, setModelReady] = useState(false);
+  const [handDetected, setHandDetected] = useState(false);
+  const [modelError, setModelError] = useState<string | null>(null);
+  // 右下角角标用的运行诊断信息（排查卡在加载中的问题）
+  const [debugInfo, setDebugInfo] = useState({ sec: 0, frames: 0, sends: 0, done: 0, paused: true, readyState: 0 });
+  // 当前识别到的手势（显示在角标里）
+  const [gestureName, setGestureName] = useState('—');
+  const gestureNameRef = useRef('—');
+  const reportGesture = (g: string) => {
+    if (gestureNameRef.current !== g) {
+      gestureNameRef.current = g;
+      setGestureName(g);
+    }
+  };
 
   // Logic Refs
-  const isPinchingRef = useRef(false);
-  const pinchStrengthRef = useRef(0);
+  const modelReadyRef = useRef(false);
+  const handDetectedRef = useRef(false);
+  const modelErrorRef = useRef(false);
+  const sendCallsRef = useRef(0);
+  const sendDoneRef = useRef(0);
+  const frameDrawnRef = useRef(0);
+  const cameraActiveAtRef = useRef(0);
+  const handsRef = useRef<any>(null);
+  const inferenceBusyRef = useRef(false);
+  const lastInferenceAtRef = useRef(0);
+  const isPinchingRef = useRef(true);
+  const pinchStrengthRef = useRef(1);
   const rotationTargetRef = useRef({ x: 0, y: 0 });
   const rotationCurrentRef = useRef({ x: 0, y: 0 });
   const timeRef = useRef(0);
@@ -152,9 +188,9 @@ const GestureTree: React.FC = () => {
 
     const bloomPass = new UnrealBloomPass(
       new THREE.Vector2(window.innerWidth, window.innerHeight),
-      2.2, // strength (increased for more golden glow)
-      0.5, // radius (slightly increased for wider glow)
-      0.7 // threshold (lowered to catch more particles)
+      0.85, // strength：只留柔和光晕，不再把整棵树烧成一团白光
+      0.35, // radius
+      0.85 // threshold：只让最亮的粒子泛光
     );
     composer.addPass(bloomPass);
     composerRef.current = composer;
@@ -244,10 +280,10 @@ const GestureTree: React.FC = () => {
       targetExploded[i3 + 1] = (noiseY - 0.5) * spread;
       targetExploded[i3 + 2] = (noiseZ - 0.5) * spread;
 
-      // Start in exploded state
-      positions[i3] = targetExploded[i3];
-      positions[i3 + 1] = targetExploded[i3 + 1];
-      positions[i3 + 2] = targetExploded[i3 + 2];
+      // 默认直接以圣诞树形态开场（不再是一屏散开的发光粒子），张开手掌才会炸开成星尘
+      positions[i3] = targetTree[i3];
+      positions[i3 + 1] = targetTree[i3 + 1];
+      positions[i3 + 2] = targetTree[i3 + 2];
 
       // Initial velocities (zero)
       velocities[i3] = 0;
@@ -271,8 +307,8 @@ const GestureTree: React.FC = () => {
       colors[i3 + 2] = tempColor.b;
 
       // Sizes and alphas (variation for depth)
-      sizes[i] = 0.8 + Math.random() * 0.6;
-      alphas[i] = 0.7 + Math.random() * 0.3;
+      sizes[i] = 0.42 + Math.random() * 0.30;
+      alphas[i] = 0.55 + Math.random() * 0.35;
     }
 
     geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3).setUsage(THREE.DynamicDrawUsage));
@@ -470,7 +506,7 @@ const GestureTree: React.FC = () => {
 
       // Star Animation
       if (starRef.current) {
-        const targetScale = isPinching ? 5 + Math.sin(timeRef.current * 4) * 1.5 : 0;
+        const targetScale = isPinching ? 3.4 + Math.sin(timeRef.current * 4) * 0.8 : 0;
         gsap.to(starRef.current.scale, {
           x: targetScale,
           y: targetScale,
@@ -613,53 +649,144 @@ const GestureTree: React.FC = () => {
     };
   }, []); 
 
-  // 2. Initialize MediaPipe
+  // 识别结果里最新一帧的手部关键点（由 MediaPipe 回调写入，预览循环读取）
+  const landmarksRef = useRef<Landmark[][]>([]);
+
+  // 在右下角预览画布上绘制摄像头画面 + 手部关键点骨架
+  // 注意：渲染走独立的 requestAnimationFrame 循环，不依赖 MediaPipe 回调，
+  // 这样即使手势模型还在加载/识别失败，摄像头画面也能正常显示。
+  const drawPreview = () => {
+    const video = videoRef.current;
+    const canvas = previewCanvasRef.current;
+    if (!video || !canvas) return;
+    // 视频还没出第一帧数据时跳过，避免画出黑帧
+    if (video.readyState < 2 || !video.videoWidth || !video.videoHeight) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const w = video.videoWidth;
+    const h = video.videoHeight;
+    if (canvas.width !== w || canvas.height !== h) {
+      canvas.width = w;
+      canvas.height = h;
+    }
+
+    ctx.save();
+    ctx.clearRect(0, 0, w, h);
+    ctx.drawImage(video, 0, 0, w, h);
+    frameDrawnRef.current++;
+
+    const hands = landmarksRef.current;
+    if (hands && hands.length > 0) {
+      const lineWidth = Math.max(2, w / 160);
+      const dotRadius = Math.max(2.5, w / 90);
+
+      ctx.strokeStyle = 'rgba(255, 215, 0, 0.95)';
+      ctx.lineWidth = lineWidth;
+      ctx.lineCap = 'round';
+      ctx.shadowColor = 'rgba(255, 215, 0, 0.9)';
+      ctx.shadowBlur = 8;
+
+      for (const landmarks of hands) {
+        for (const [a, b] of HAND_CONNECTIONS) {
+          ctx.beginPath();
+          ctx.moveTo(landmarks[a].x * w, landmarks[a].y * h);
+          ctx.lineTo(landmarks[b].x * w, landmarks[b].y * h);
+          ctx.stroke();
+        }
+      }
+
+      // 关掉阴影再画节点，避免圆点发糊
+      ctx.shadowBlur = 0;
+      ctx.fillStyle = '#ffffff';
+      for (const landmarks of hands) {
+        for (let i = 0; i < landmarks.length; i++) {
+          ctx.beginPath();
+          // 指尖节点稍微放大，方便看出伸出了几根手指
+          const isTip = i === 4 || i === 8 || i === 12 || i === 16 || i === 20;
+          ctx.arc(
+            landmarks[i].x * w,
+            landmarks[i].y * h,
+            isTip ? dotRadius * 1.4 : dotRadius,
+            0,
+            Math.PI * 2
+          );
+          ctx.fill();
+        }
+      }
+    }
+    ctx.restore();
+  };
+
+  // 2. 初始化摄像头与 MediaPipe Hands
+  //    推理改由下方 rAF 预览循环统一驱动，不再依赖 camera_utils 里基于 video.currentTime 的调度
+  //    （那个调度在部分浏览器/场景下一帧都不触发 onFrame，就会一直卡在 LOADING MODEL…）
   useEffect(() => {
     let handsInstance: any = null;
-    let cameraInstance: any = null;
+    let stream: MediaStream | null = null;
     let isMounted = true;
 
     const initCamera = async () => {
-        try {
-            let attempts = 0;
-        const getCamera = () => {
-          const win = window as any;
-          return (
-            win.Camera ||
-            win.CameraUtils?.Camera ||
-            (win.camera_utils && win.camera_utils.Camera) ||
-            null
-          );
-        };
-
-        while ((!window.Hands || !getCamera()) && attempts < 100) {
+      try {
+        let attempts = 0;
+        while (!window.Hands && attempts < 100) {
           await new Promise((r) => setTimeout(r, 50));
-                attempts++;
-            }
-
-            if (!isMounted) return;
-
-        const CameraClass = getCamera();
-        if (!window.Hands || !CameraClass) {
+          attempts++;
+        }
+        if (!isMounted) return;
+        if (!window.Hands) {
           setErrorMessage('MediaPipe failed to load. Please check connection and refresh.');
-                setCameraStatus('ERROR');
-                return;
-            }
+          setCameraStatus('ERROR');
+          return;
+        }
 
-            handsInstance = new window.Hands({
-          locateFile: (file: string) =>
-            `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`,
-            });
+        const video = videoRef.current;
+        if (!video) return;
+        if (!navigator.mediaDevices?.getUserMedia) {
+          throw new Error('当前浏览器不支持摄像头访问（getUserMedia 不可用）');
+        }
 
-            handsInstance.setOptions({
-                maxNumHands: 1,
-                modelComplexity: 1,
-                minDetectionConfidence: 0.5,
-                minTrackingConfidence: 0.5,
-            });
+        // 1) 打开摄像头
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: 'user', width: 640, height: 480 },
+          audio: false,
+        });
+        if (!isMounted) {
+          stream.getTracks().forEach((t) => t.stop());
+          return;
+        }
+        video.srcObject = stream;
+        await video.play();
+        if (!isMounted) return;
+        cameraActiveAtRef.current = performance.now();
+        setCameraStatus('ACTIVE');
 
-            handsInstance.onResults((results: Results) => {
+        // 2) 创建 Hands 实例（模型/wasm 从本地 public/mediapipe/hands 加载，不走外部 CDN）
+        handsInstance = new window.Hands({
+          locateFile: (file: string) => `/gesture-christmas-tree-2/mediapipe/hands/${file}`,
+        });
+
+        handsInstance.setOptions({
+          maxNumHands: 1,
+          modelComplexity: 1,
+          minDetectionConfidence: 0.5,
+          minTrackingConfidence: 0.5,
+        });
+
+        handsInstance.onResults((results: Results) => {
                 if (!isMounted) return;
+
+                // 记录最新识别结果，供预览循环叠加骨架；并标记模型可用
+                landmarksRef.current = results.multiHandLandmarks || [];
+                if (!modelReadyRef.current) {
+                  modelReadyRef.current = true;
+                  setModelReady(true);
+                }
+                const hasHand = landmarksRef.current.length > 0;
+                if (hasHand !== handDetectedRef.current) {
+                  handDetectedRef.current = hasHand;
+                  setHandDetected(hasHand);
+                }
                 
                 if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
                     const landmarks = results.multiHandLandmarks[0];
@@ -697,6 +824,15 @@ const GestureTree: React.FC = () => {
             
             // Three fingers: Index, middle, ring extended, pinky not
             const isThreeFingers = indexExtended && middleExtended && ringExtended && !pinkyExtended;
+
+            // 把当前识别到的手势显示在预览角标里，方便确认手势有没有被识别到
+            reportGesture(
+              isFist ? '✊ 握拳' :
+              isOneFinger ? '☝️ 1指' :
+              isTwoFingers ? '✌️ 2指' :
+              isThreeFingers ? '🤟 3指' :
+              '🖐️ 张开'
+            );
 
             // Handle gestures with priority
             if (isOneFinger && !wasOneFingerRef.current) {
@@ -793,7 +929,7 @@ const GestureTree: React.FC = () => {
                   const fwGeometry = new THREE.BufferGeometry();
                   const fwPositions = new Float32Array(FW_PARTICLES * 3);
                   const fwVelocities = new Float32Array(FW_PARTICLES * 3);
-                  const fwColors = new THREE.Float32Array(FW_PARTICLES * 3);
+                  const fwColors = new Float32Array(FW_PARTICLES * 3);
                   const fwSizes = new Float32Array(FW_PARTICLES);
 
                   // 每层不同颜色，更丰富
@@ -887,6 +1023,8 @@ const GestureTree: React.FC = () => {
                 y: (cy - 0.5) * 2,
               };
             } else if (!isFist && !isOneFinger && !isTwoFingers && !isThreeFingers) {
+              // 张开手掌：炸开成星尘。这里只设置目标状态，之后由粒子物理慢慢散开；
+              // 散开状态会一直保持（包括手移出画面），直到再次握拳才收回成树。
               gsap.to(pinchStrengthRef, {
                 current: 0,
                 duration: 0.5,
@@ -896,53 +1034,169 @@ const GestureTree: React.FC = () => {
                         setInteractionState('IDLE');
                     }
                 } else {
-            // No hands
-            gsap.to(pinchStrengthRef, {
-              current: 0,
-              duration: 0.5,
-              ease: 'power2.out',
-            });
-                    isPinchingRef.current = false;
-                    setInteractionState('IDLE');
+            // 没有手在画面里：保持当前形态（树或星尘），不要强行拉回
+            reportGesture('—');
+            setInteractionState('IDLE');
                 }
-            });
+        });
 
-            if (videoRef.current) {
-          const CameraClass = getCamera();
-          cameraInstance = new CameraClass(videoRef.current, {
-                    onFrame: async () => {
-                        if (handsInstance && videoRef.current) {
-                            await handsInstance.send({ image: videoRef.current });
-                        }
-                    },
-                    width: 640,
-            height: 480,
-                });
-                await cameraInstance.start();
-                if (isMounted) setCameraStatus('ACTIVE');
-            }
-        } catch (e: any) {
-            console.error(e);
-            if (isMounted) {
-                setCameraStatus('ERROR');
-          setErrorMessage('Camera access denied. Please allow camera permissions.');
-            }
+        handsRef.current = handsInstance;
+      } catch (e: any) {
+        console.error(e);
+        if (isMounted) {
+          setCameraStatus('ERROR');
+          const msg = e?.message || '';
+          setErrorMessage(
+            e?.name === 'NotAllowedError' || /permission|denied/i.test(msg)
+              ? 'Camera access denied. Please allow camera permissions.'
+              : `摄像头初始化失败：${msg || e}`
+          );
         }
+      }
     };
 
     initCamera();
 
     return () => {
         isMounted = false;
-        if (handsInstance) handsInstance.close();
-        if (cameraInstance) cameraInstance.stop();
+        handsRef.current = null;
+        if (handsInstance) {
+            try { handsInstance.close(); } catch {}
+        }
+        if (stream) stream.getTracks().forEach((t) => t.stop());
     };
   }, []);
+
+  // 3. 右下角摄像头预览 + 推理驱动：同一个 rAF 循环
+  //    - 每帧把摄像头画面画到预览画布（不依赖识别结果，画面始终可见）
+  //    - 同时把最新视频帧送给 Hands 推理（加忙闲锁，上一帧没算完就跳过）
+  useEffect(() => {
+    let rafId = 0;
+    const tick = () => {
+      drawPreview();
+
+      const video = videoRef.current;
+      const hands = handsRef.current;
+      if (
+        video &&
+        hands &&
+        video.readyState >= 2 &&
+        !inferenceBusyRef.current &&
+        performance.now() - lastInferenceAtRef.current >= 33
+      ) {
+        inferenceBusyRef.current = true;
+        lastInferenceAtRef.current = performance.now();
+        sendCallsRef.current++;
+        hands.send({ image: video })
+          .then(() => {
+            sendDoneRef.current++;
+          })
+          .catch((err: any) => {
+            // 手势模型加载/推理失败时不影响摄像头画面预览，只在角标里提示
+            if (!modelErrorRef.current) {
+              modelErrorRef.current = true;
+              setModelError(err?.message || 'hand model failed');
+            }
+          })
+          .finally(() => {
+            inferenceBusyRef.current = false;
+          });
+      }
+
+      rafId = requestAnimationFrame(tick);
+    };
+    rafId = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(rafId);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // 4. 运行诊断：每 300ms 汇总一次摄像头/模型状态，显示在右下角角标里，便于定位卡在哪一步
+  useEffect(() => {
+    const id = setInterval(() => {
+      const v = videoRef.current;
+      const info = {
+        sec: cameraActiveAtRef.current ? (performance.now() - cameraActiveAtRef.current) / 1000 : 0,
+        frames: frameDrawnRef.current,
+        sends: sendCallsRef.current,
+        done: sendDoneRef.current,
+        paused: v ? v.paused : true,
+        readyState: v ? v.readyState : 0,
+      };
+      (window as any).__gestureDebug = { ...info, modelReady: modelReadyRef.current, modelError: modelErrorRef.current };
+      setDebugInfo(info);
+    }, 300);
+    return () => clearInterval(id);
+  }, []);
+
+  const badgeText = modelError && !modelReady
+    ? 'MODEL ERROR'
+    : !modelReady
+    ? debugInfo.sec > 3 && debugInfo.sends === 0
+      ? 'CAMERA NO FRAMES'
+      : `LOADING MODEL… ${debugInfo.sec.toFixed(0)}s`
+    : handDetected
+    ? 'HAND DETECTED'
+    : 'CAMERA';
 
   return (
     <div className="relative w-full h-full bg-black">
       <div ref={containerRef} className="absolute inset-0 z-0 overflow-hidden" />
-      <video ref={videoRef} className="hidden" playsInline muted />
+      {/* 摄像头源：不能 display:none，否则部分浏览器不会解码出可绘制帧；改为 1px 透明占位 */}
+      <video
+        ref={videoRef}
+        playsInline
+        muted
+        style={{
+          position: 'fixed',
+          top: 0,
+          left: 0,
+          width: 1,
+          height: 1,
+          opacity: 0,
+          pointerEvents: 'none',
+          zIndex: -1,
+        }}
+      />
+
+      {/* 右下角摄像头识别预览 */}
+      {cameraStatus === 'ACTIVE' && (
+        <div className="absolute bottom-6 right-6 z-20 pointer-events-none">
+          <div className="relative w-[240px] rounded-2xl overflow-hidden border border-white/20 bg-black/70 shadow-[0_8px_40px_rgba(0,0,0,0.7)] backdrop-blur-md">
+            {/* 镜像显示，让画面像照镜子一样自然；画布里的手部骨架随之同步镜像 */}
+            <div className="relative w-full aspect-[4/3] [transform:scaleX(-1)] bg-black">
+              <canvas ref={previewCanvasRef} className="absolute inset-0 w-full h-full" />
+            </div>
+            <div className="absolute left-3 bottom-2 flex flex-col gap-0.5 px-2 py-0.5 rounded-lg bg-black/55 border border-white/10">
+              <div className="flex items-center gap-1.5">
+              <span
+                className={`inline-block w-1.5 h-1.5 rounded-full ${
+                  handDetected
+                    ? 'bg-green-400'
+                    : modelError && !modelReady
+                    ? 'bg-red-400'
+                    : modelReady
+                    ? 'bg-yellow-300/80'
+                    : 'bg-blue-400 animate-pulse'
+                }`}
+              />
+              <span className="text-[10px] font-mono tracking-wider text-white/80">
+                {badgeText}
+              </span>
+              </div>
+              {!modelReady && (
+                <span className="text-[9px] font-mono text-white/50">
+                  cam {debugInfo.frames}帧 · send {debugInfo.sends}/{debugInfo.done} · {debugInfo.paused ? 'paused' : 'playing'} rs{debugInfo.readyState}
+                </span>
+              )}
+              {modelReady && (
+                <span className="text-[9px] font-mono text-emerald-300/90">
+                  手势: {gestureName}
+                </span>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
 
       <div className="absolute top-0 left-0 w-full h-full z-10 pointer-events-none p-6 flex flex-col justify-between">
         <div className="flex justify-between items-start w-full">

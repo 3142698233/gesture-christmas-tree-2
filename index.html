@@ -7,11 +7,10 @@
     <script src="https://cdn.tailwindcss.com"></script>
     <!-- Three.js CDN -->
     <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/0.160.0/three.min.js" crossorigin="anonymous"></script>
-    <!-- MediaPipe Dependencies - Load in order -->
-    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
-    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/control_utils/control_utils.js" crossorigin="anonymous"></script>
-    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js" crossorigin="anonymous"></script>
-    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+    <!-- MediaPipe Dependencies - Load in order (本地文件，不走 CDN，加载更快更稳) -->
+    <script src="/mediapipe/hands/control_utils.js"></script>
+    <script src="/mediapipe/hands/drawing_utils.js"></script>
+    <script src="/mediapipe/hands/hands.js"></script>
     <script>
       // Ensure Camera is available globally
       window.addEventListener('load', () => {
