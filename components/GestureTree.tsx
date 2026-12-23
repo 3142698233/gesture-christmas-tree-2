@@ -21,7 +21,6 @@ const HAND_CONNECTIONS: [number, number][] = [
 
 const STORAGE_KEY = 'starlight-christmas';
 const DEFAULT_WISH: Wish = {
-  recipient: '亲爱的你',
   lines: '圣诞快乐\n愿所有的美好都如约而至',
   sender: '爱你的我',
   date: '2026.12.25',
@@ -96,7 +95,6 @@ const GestureTree: React.FC = () => {
   const [replayKey, setReplayKey] = useState(0);
   const [toast, setToast] = useState<string | null>(null);
 
-  const [draftRecipient, setDraftRecipient] = useState(DEFAULT_WISH.recipient);
   const [draftLines, setDraftLines] = useState(DEFAULT_WISH.lines);
   const [draftSender, setDraftSender] = useState(DEFAULT_WISH.sender);
   const [draftDate, setDraftDate] = useState(DEFAULT_WISH.date);
@@ -241,7 +239,6 @@ const GestureTree: React.FC = () => {
   };
 
   const openSettings = () => {
-    setDraftRecipient(wish.recipient);
     setDraftLines(wish.lines);
     setDraftSender(wish.sender);
     setDraftDate(wish.date);
@@ -255,7 +252,7 @@ const GestureTree: React.FC = () => {
       if (e.key === 'Escape') setSettingsOpen(false);
     };
     window.addEventListener('keydown', onKey);
-    const t = window.setTimeout(() => document.getElementById('recipient')?.focus(), 30);
+    const t = window.setTimeout(() => document.getElementById('wish')?.focus(), 30);
     return () => {
       window.removeEventListener('keydown', onKey);
       window.clearTimeout(t);
@@ -265,7 +262,6 @@ const GestureTree: React.FC = () => {
   const submitWish = (e: React.FormEvent) => {
     e.preventDefault();
     const next: Wish = {
-      recipient: draftRecipient.trim() || '亲爱的你',
       lines: draftLines.trim() || '圣诞快乐',
       sender: draftSender.trim() || '爱你的我',
       date: draftDate.trim(),
@@ -600,7 +596,7 @@ const GestureTree: React.FC = () => {
     ? 'ready'
     : 'loading';
 
-  const accessibleLetter = [wish.recipient, wish.lines.replace(/\n/g, '，'), `——${wish.sender}`, wish.date]
+  const accessibleLetter = [wish.lines.replace(/\n/g, '，'), `——${wish.sender}`, wish.date]
     .filter(Boolean)
     .join('，');
 
@@ -767,14 +763,6 @@ const GestureTree: React.FC = () => {
             </div>
             <p className="panel-intro">写下祝福，让它在星光里慢慢浮现。</p>
             <form onSubmit={submitWish}>
-              <label htmlFor="recipient">收信人</label>
-              <input
-                id="recipient"
-                maxLength={14}
-                value={draftRecipient}
-                onChange={(e) => setDraftRecipient(e.target.value)}
-                autoComplete="off"
-              />
               <label htmlFor="wish">
                 你的祝福 <span>每行一句</span>
               </label>

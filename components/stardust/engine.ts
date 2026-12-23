@@ -6,7 +6,6 @@
 export type Palette = 'pink' | 'gold' | 'blue';
 
 export interface Wish {
-  recipient: string;
   lines: string;
   sender: string;
   date: string;
@@ -366,7 +365,8 @@ export class StardustEngine {
     cx.fillStyle = '#fff';
     const fontStr = (f: number) => `400 ${f}px "Noto Serif CJK SC", "Songti SC", "SimSun", serif`;
 
-    const lines = [this.wish.recipient, ...this.wish.lines.split('\n').filter(Boolean)];
+    const lines = this.wish.lines.split('\n').filter(Boolean);
+    if (lines.length === 0) lines.push('圣诞快乐');
     let delay = 6.2;
 
     const addText = (text: string, xx: number, yy: number, f: number, maxWidth: number, d: number) => {
