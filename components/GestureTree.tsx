@@ -2,7 +2,6 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Landmark, Results } from '../types';
 import {
   StardustEngine,
-  Wish,
   Palette,
   PALETTES,
   PALETTE_NAMES,
@@ -18,34 +17,6 @@ const HAND_CONNECTIONS: [number, number][] = [
   [13, 17], [17, 18], [18, 19], [19, 20],
   [0, 17],
 ];
-
-const STORAGE_KEY = 'starlight-christmas';
-const DEFAULT_WISH: Wish = {
-  lines: '圣诞快乐\n愿所有的美好都如约而至',
-  sender: '爱你的我',
-  date: '2026.12.25',
-  color: 'pink',
-};
-const SWATCH_HEX: Record<Palette, string> = {
-  pink: '#df75b5',
-  gold: '#e5be7f',
-  blue: '#8bbfee',
-};
-
-function loadWish(): Wish {
-  const base: Wish = { ...DEFAULT_WISH };
-  try {
-    const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || 'null');
-    if (saved && typeof saved === 'object') {
-      for (const key of Object.keys(base) as (keyof Wish)[]) {
-        const v = (saved as Record<string, unknown>)[key];
-        if (typeof v === 'string') (base as unknown as Record<string, string>)[key] = v;
-      }
-    }
-  } catch {}
-  if (!PALETTES.includes(base.color)) base.color = 'pink';
-  return base;
-}
 
 const GestureTree: React.FC = () => {
   // ---------- 引擎 / 画布 refs ----------
@@ -75,7 +46,7 @@ const GestureTree: React.FC = () => {
   const wasTwoFingersRef = useRef(false);
   const wasThreeFingersRef = useRef(false);
   const lastFistXRef = useRef<number | null>(null);
-  const paletteRef = useRef<Palette>(loadWish().color);
+  const paletteRef = useRef<Palette>('pink');
   const snowOnRef = useRef(true);
   const autoFireworksRef = useRef(true);
   const musicDesiredRef = useRef(true);
@@ -84,20 +55,11 @@ const GestureTree: React.FC = () => {
   const toastTimerRef = useRef<number | null>(null);
 
   // ---------- UI 状态 ----------
-  const initialWishRef = useRef<Wish | null>(null);
-  if (!initialWishRef.current) initialWishRef.current = loadWish();
-
-  const [wish, setWish] = useState<Wish>(() => initialWishRef.current!);
-  const [palette, setPaletteState] = useState<Palette>(() => initialWishRef.current!.color);
+  const [, setPaletteState] = useState<Palette>('pink');
   const [snowOn, setSnowOn] = useState(true);
-  const [autoFireworks, setAutoFireworks] = useState(true);
-  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [autoFireworks] = useState(true);
   const [replayKey, setReplayKey] = useState(0);
   const [toast, setToast] = useState<string | null>(null);
-
-  const [draftLines, setDraftLines] = useState(DEFAULT_WISH.lines);
-  const [draftSender, setDraftSender] = useState(DEFAULT_WISH.sender);
-  const [draftDate, setDraftDate] = useState(DEFAULT_WISH.date);
 
   const [cameraStatus, setCameraStatus] = useState<'LOADING' | 'ACTIVE' | 'ERROR'>('LOADING');
   const [modelReady, setModelReady] = useState(false);
@@ -123,12 +85,11 @@ const GestureTree: React.FC = () => {
 
   // ---------- 颜色主题 ----------
   const applyPalette = useCallback(
-    (p: Palette, announce = true) => {
+    (p: Palette) => {
       paletteRef.current = p;
       setPaletteState(p);
-      setWish((prev) => ({ ...prev, color: p }));
       engineRef.current?.setPalette(p);
-      if (announce) showToast(`星光颜色：${PALETTE_NAMES[p]}`);
+      showToast(`星光颜色：${PALETTE_NAMES[p]}`);
     },
     [showToast]
   );
@@ -136,7 +97,7 @@ const GestureTree: React.FC = () => {
   const cyclePalette = useCallback(() => {
     const cur = paletteRef.current;
     const next = PALETTES[(PALETTES.indexOf(cur) + 1) % PALETTES.length];
-    applyPalette(next, true);
+    applyPalette(next);
   }, [applyPalette]);
 
   // ---------- 重播 ----------
@@ -159,7 +120,7 @@ const GestureTree: React.FC = () => {
     if (!scene || !canvas || !overlay) return;
     let engine: StardustEngine;
     try {
-      engine = new StardustEngine(scene, canvas, overlay, initialWishRef.current!);
+      engine = new StardustEngine(scene, canvas, overlay, paletteRef.current);
     } catch (e) {
       console.error('stardust engine init failed', e);
       return;
@@ -227,7 +188,7 @@ const GestureTree: React.FC = () => {
     musicOnRef.current = musicOn;
   }, [musicOn]);
 
-  // ---------- 全屏 / 设置面板 ----------
+  // ---------- 全屏 ----------
   const toggleFullscreen = async () => {
     try {
       if (document.fullscreenElement) await document.exitFullscreen();
@@ -236,45 +197,6 @@ const GestureTree: React.FC = () => {
     } catch {
       showToast('当前浏览器暂不支持全屏');
     }
-  };
-
-  const openSettings = () => {
-    setDraftLines(wish.lines);
-    setDraftSender(wish.sender);
-    setDraftDate(wish.date);
-    setSettingsOpen(true);
-  };
-  const closeSettings = () => setSettingsOpen(false);
-
-  useEffect(() => {
-    if (!settingsOpen) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setSettingsOpen(false);
-    };
-    window.addEventListener('keydown', onKey);
-    const t = window.setTimeout(() => document.getElementById('wish')?.focus(), 30);
-    return () => {
-      window.removeEventListener('keydown', onKey);
-      window.clearTimeout(t);
-    };
-  }, [settingsOpen]);
-
-  const submitWish = (e: React.FormEvent) => {
-    e.preventDefault();
-    const next: Wish = {
-      lines: draftLines.trim() || '圣诞快乐',
-      sender: draftSender.trim() || '爱你的我',
-      date: draftDate.trim(),
-      color: paletteRef.current,
-    };
-    setWish(next);
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
-    } catch {}
-    engineRef.current?.setWish(next);
-    setSettingsOpen(false);
-    replay();
-    showToast('你的祝福，正在被星光点亮');
   };
 
   // ---------- 右下角摄像头预览：画面 + 手部骨架 ----------
@@ -596,16 +518,6 @@ const GestureTree: React.FC = () => {
     ? 'ready'
     : 'loading';
 
-  const accessibleLetter = [wish.lines.replace(/\n/g, '，'), `——${wish.sender}`, wish.date]
-    .filter(Boolean)
-    .join('，');
-  const parsedLines = wish.lines.split('\n').map((l) => l.trim()).filter(Boolean);
-  const wishLines = parsedLines.length > 0 ? parsedLines : ['圣诞快乐'];
-  const wishBaseDelay = 1.6;
-  const wishLineGap = 1.35;
-  const wishSignDelay = wishBaseDelay + wishLines.length * wishLineGap + 0.15;
-  const wishDateDelay = wishSignDelay + 0.55;
-
   const dateYear = '2026';
 
   return (
@@ -633,33 +545,6 @@ const GestureTree: React.FC = () => {
           </p>
         </header>
 
-        <div
-          className="stardust-wish"
-          key={`wish-${replayKey}`}
-          aria-label={accessibleLetter}
-          role="img"
-        >
-          {wishLines.map((line, i) => (
-            <p
-              key={i}
-              className="wish-line"
-              style={{ animationDelay: `${(wishBaseDelay + i * wishLineGap).toFixed(2)}s` }}
-            >
-              {line}
-            </p>
-          ))}
-          {wish.sender && (
-            <p className="wish-sign" style={{ animationDelay: `${wishSignDelay.toFixed(2)}s` }}>
-              —— {wish.sender}
-            </p>
-          )}
-          {wish.date && (
-            <p className="wish-date" style={{ animationDelay: `${wishDateDelay.toFixed(2)}s` }}>
-              {wish.date}
-            </p>
-          )}
-        </div>
-
         <nav className="controls" aria-label="页面控制">
           <button
             className="icon-button"
@@ -679,20 +564,6 @@ const GestureTree: React.FC = () => {
           <button className="icon-button" onClick={toggleFullscreen} aria-label="全屏欣赏" title="全屏欣赏">
             <svg viewBox="0 0 24 24">
               <path d="M8 3H3v5m13-5h5v5M3 16v5h5m13-5v5h-5" />
-            </svg>
-          </button>
-          <button
-            className="icon-button"
-            onClick={openSettings}
-            aria-label="定制祝福"
-            title="定制祝福"
-            aria-expanded={settingsOpen}
-          >
-            <svg viewBox="0 0 24 24">
-              <path d="M3 6h8m4 0h6M3 12h2m4 0h12M3 18h12m4 0h2" />
-              <circle cx="13" cy="6" r="2" />
-              <circle cx="7" cy="12" r="2" />
-              <circle cx="17" cy="18" r="2" />
             </svg>
           </button>
         </nav>
@@ -778,87 +649,6 @@ const GestureTree: React.FC = () => {
           onPause={() => setMusicOn(false)}
         />
       </main>
-
-      {settingsOpen && (
-        <>
-          <div className="panel-backdrop" onClick={closeSettings} />
-          <aside className="settings" aria-label="定制圣诞祝福" aria-modal="true" role="dialog">
-            <div className="panel-heading">
-              <div>
-                <span className="eyebrow">A LITTLE CHRISTMAS MAGIC</span>
-                <h2>把星光，送给你</h2>
-              </div>
-              <button className="close" onClick={closeSettings} aria-label="关闭设置">
-                ×
-              </button>
-            </div>
-            <p className="panel-intro">写下祝福，让它在星光里慢慢浮现。</p>
-            <form onSubmit={submitWish}>
-              <label htmlFor="wish">
-                你的祝福 <span>每行一句</span>
-              </label>
-              <textarea
-                id="wish"
-                rows={3}
-                maxLength={70}
-                value={draftLines}
-                onChange={(e) => setDraftLines(e.target.value)}
-              />
-              <div className="form-row">
-                <div>
-                  <label htmlFor="sender">落款</label>
-                  <input
-                    id="sender"
-                    value={draftSender}
-                    maxLength={14}
-                    onChange={(e) => setDraftSender(e.target.value)}
-                  />
-                </div>
-                <div>
-                  <label htmlFor="wishDate">日期</label>
-                  <input
-                    id="wishDate"
-                    value={draftDate}
-                    maxLength={16}
-                    onChange={(e) => setDraftDate(e.target.value)}
-                  />
-                </div>
-              </div>
-              <fieldset>
-                <legend>星光颜色</legend>
-                <div className="colors">
-                  {PALETTES.map((c) => (
-                    <button
-                      key={c}
-                      type="button"
-                      className={`swatch ${palette === c ? 'selected' : ''}`}
-                      aria-label={PALETTE_NAMES[c]}
-                      aria-pressed={palette === c}
-                      style={{ '--swatch': SWATCH_HEX[c] } as React.CSSProperties}
-                      onClick={() => applyPalette(c, false)}
-                    />
-                  ))}
-                  <span>{PALETTE_NAMES[palette]}</span>
-                </div>
-              </fieldset>
-              <label className="toggle-row" htmlFor="fireworksToggle">
-                自动烟花
-                <input
-                  id="fireworksToggle"
-                  type="checkbox"
-                  checked={autoFireworks}
-                  onChange={(e) => setAutoFireworks(e.target.checked)}
-                />
-                <span className="toggle" />
-              </label>
-              <button className="primary" type="submit">
-                点亮这份祝福
-              </button>
-              <p className="saved-note">祝福将保存在当前浏览器中</p>
-            </form>
-          </aside>
-        </>
-      )}
     </>
   );
 };
