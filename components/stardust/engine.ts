@@ -35,14 +35,6 @@ function smooth(a: number, b: number, x: number): number {
   return x * x * (3 - 2 * x);
 }
 
-interface LetterPoint {
-  x: number;
-  y: number;
-  a: number;
-  r: number;
-  phase: number;
-  appear: number;
-}
 interface FireworkParticle {
   x: number;
   y: number;
@@ -129,7 +121,6 @@ export class StardustEngine {
   private autoFireworks = true;
   private snowEnabled = true;
   private wish: Wish;
-  private letterPoints: LetterPoint[] = [];
   private fireworks: FireworkParticle[] = [];
   private launches: Launch[] = [];
   private nextFire = 15;
@@ -181,11 +172,6 @@ export class StardustEngine {
     this.bindPointer();
     window.addEventListener('resize', this.onResize, { signal: this.abort.signal });
     this.resize();
-    if (document.fonts?.ready) {
-      document.fonts.ready.then(() => {
-        if (!this.disposed) this.buildLetter();
-      });
-    }
     this.rafId = requestAnimationFrame(this.frame);
   }
 
@@ -341,97 +327,6 @@ export class StardustEngine {
     }
     gl.bindBuffer(gl.ARRAY_BUFFER, this.buffer);
     gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(data), gl.STATIC_DRAW);
-  }
-
-  // ---------- 星尘祝福文字 ----------
-  private buildLetter() {
-    const W = this.W;
-    const H = this.H;
-    const mobile = this.mobile;
-    const points: LetterPoint[] = [];
-    const c = document.createElement('canvas');
-    const cx = c.getContext('2d', { willReadFrequently: true });
-    if (!cx) return;
-    c.width = Math.ceil(W);
-    c.height = Math.ceil(H);
-
-    const font = mobile ? clamp(W * 0.045, 16, 23) : clamp(W * 0.029, 24, 48);
-    const lineHeight = font * (mobile ? 1.65 : 1.7);
-    const x = mobile ? W * 0.12 : W * 0.633;
-    const y = mobile ? H * 0.267 : H * 0.315;
-    const textWidth = mobile ? W * 0.76 : W * 0.34;
-
-    cx.textBaseline = 'middle';
-    cx.fillStyle = '#fff';
-    const fontStr = (f: number) => `400 ${f}px "Noto Serif CJK SC", "Songti SC", "SimSun", serif`;
-
-    const lines = this.wish.lines.split('\n').filter(Boolean);
-    if (lines.length === 0) lines.push('圣诞快乐');
-    let delay = 6.2;
-
-    const addText = (text: string, xx: number, yy: number, f: number, maxWidth: number, d: number) => {
-      cx.clearRect(0, 0, W, H);
-      cx.font = fontStr(f);
-      const measured = cx.measureText(text).width;
-      const scale = Math.min(1, maxWidth / Math.max(1, measured));
-      cx.save();
-      cx.translate(xx, yy);
-      cx.scale(scale, 1);
-      cx.fillText(text, 0, 0);
-      cx.restore();
-      const pixels = cx.getImageData(0, 0, W, H).data;
-      const step = mobile ? 1.65 : 1.9;
-      const pxEnd = Math.min(W, xx + Math.min(measured, maxWidth) + 3);
-      const pyStart = Math.max(0, Math.floor(yy - f));
-      const pyEnd = Math.min(H, yy + f);
-      const cw = Math.ceil(W);
-      for (let py = pyStart; py < pyEnd; py += step) {
-        for (let px = Math.max(0, Math.floor(xx)); px < pxEnd; px += step) {
-          const alpha = pixels[(Math.floor(py) * cw + Math.floor(px)) * 4 + 3];
-          if (alpha > 70 && rand() > 0.23) {
-            points.push({
-              x: px + rand(-0.6, 0.6),
-              y: py + rand(-0.5, 0.5),
-              a: rand(0.32, 0.95),
-              r: rand(0.55, 1.1),
-              phase: rand(6.28),
-              appear: d + ((px - xx) / Math.min(measured, maxWidth)) * 1.9,
-            });
-          }
-        }
-      }
-    };
-
-    for (let i = 0; i < lines.length; i++) {
-      addText(lines[i], x, y + i * lineHeight, font, textWidth, delay);
-      delay += 2.3;
-    }
-    if (this.wish.date || this.wish.sender) {
-      const sy = y + (lines.length + 0.25) * lineHeight;
-      const small = font * 0.63;
-      const signature = `—— ${this.wish.sender}`;
-      const date = this.wish.date;
-      const sw = cx.measureText(signature).width * 0.63;
-      addText(
-        signature,
-        mobile ? x + textWidth * 0.45 : W * 0.97 - Math.min(textWidth, sw),
-        sy,
-        small,
-        textWidth * 0.66,
-        delay + 0.5
-      );
-      if (date) {
-        addText(
-          date,
-          mobile ? x + textWidth * 0.52 : W * 0.97 - cx.measureText(date).width,
-          sy + font * 1.1,
-          small * 0.94,
-          textWidth * 0.5,
-          delay + 1.4
-        );
-      }
-    }
-    this.letterPoints = points;
   }
 
   // ---------- 飘雪 ----------
@@ -642,27 +537,6 @@ export class StardustEngine {
     // 飘雪
     if (this.snowEnabled && t > 1.0 && build > 0) this.drawSnow(dt, t);
 
-    // 星尘祝福文字
-    const rgb =
-      this.palette === 'blue' ? '181,214,255' : this.palette === 'gold' ? '255,223,176' : '255,192,222';
-    for (const p of this.letterPoints) {
-      const a = smooth(p.appear, p.appear + 0.8, t) * p.a;
-      if (a < 0.01) continue;
-      const shimmer = 0.8 + 0.2 * Math.sin(t * 2 + p.phase);
-      const dx = Math.sin(t * 0.7 + p.phase) * 0.45;
-      const dy = Math.cos(t * 0.6 + p.phase) * 0.4;
-      ctx.fillStyle = `rgba(${rgb},${a * shimmer})`;
-      ctx.beginPath();
-      ctx.arc(p.x + dx, p.y + dy, p.r, 0, 6.28);
-      ctx.fill();
-      if (p.a > 0.88) {
-        ctx.fillStyle = `rgba(${rgb},${a * 0.08})`;
-        ctx.beginPath();
-        ctx.arc(p.x + dx, p.y + dy, p.r * 3, 0, 6.28);
-        ctx.fill();
-      }
-    }
-
     this.drawFireworks(dt, t);
     this.rafId = requestAnimationFrame(this.frame);
   };
@@ -748,7 +622,6 @@ export class StardustEngine {
     this.ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
     if (this.gl) this.gl.viewport(0, 0, cw, ch);
     this.buildUniverse();
-    this.buildLetter();
     this.initSnow();
   }
 
@@ -819,7 +692,6 @@ export class StardustEngine {
   setWish(w: Wish) {
     this.wish = { ...w };
     this.palette = w.color;
-    this.buildLetter();
   }
 
   addRotation(delta: number) {

@@ -599,6 +599,12 @@ const GestureTree: React.FC = () => {
   const accessibleLetter = [wish.lines.replace(/\n/g, '，'), `——${wish.sender}`, wish.date]
     .filter(Boolean)
     .join('，');
+  const parsedLines = wish.lines.split('\n').map((l) => l.trim()).filter(Boolean);
+  const wishLines = parsedLines.length > 0 ? parsedLines : ['圣诞快乐'];
+  const wishBaseDelay = 1.6;
+  const wishLineGap = 1.35;
+  const wishSignDelay = wishBaseDelay + wishLines.length * wishLineGap + 0.15;
+  const wishDateDelay = wishSignDelay + 0.55;
 
   const dateYear = '2026';
 
@@ -627,7 +633,32 @@ const GestureTree: React.FC = () => {
           </p>
         </header>
 
-        <div className="letter-accessible">{accessibleLetter}</div>
+        <div
+          className="stardust-wish"
+          key={`wish-${replayKey}`}
+          aria-label={accessibleLetter}
+          role="img"
+        >
+          {wishLines.map((line, i) => (
+            <p
+              key={i}
+              className="wish-line"
+              style={{ animationDelay: `${(wishBaseDelay + i * wishLineGap).toFixed(2)}s` }}
+            >
+              {line}
+            </p>
+          ))}
+          {wish.sender && (
+            <p className="wish-sign" style={{ animationDelay: `${wishSignDelay.toFixed(2)}s` }}>
+              —— {wish.sender}
+            </p>
+          )}
+          {wish.date && (
+            <p className="wish-date" style={{ animationDelay: `${wishDateDelay.toFixed(2)}s` }}>
+              {wish.date}
+            </p>
+          )}
+        </div>
 
         <nav className="controls" aria-label="页面控制">
           <button

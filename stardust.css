@@ -80,9 +80,31 @@ button:focus-visible, input:focus-visible, textarea:focus-visible { outline: 2px
   position: absolute; width: 155px; height: 155px; left: -77px; top: -77px; border-radius: 50%;
   background: radial-gradient(circle, #ffdcdf20, transparent 65%);
 }
-.letter-accessible {
-  position: absolute; left: 62%; top: 31%; width: 35%; height: 40%;
-  color: transparent; user-select: none; pointer-events: none;
+/* 星尘祝福文字：清晰的暖白衬线字 + 柔粉光晕，逐行浮现 */
+.stardust-wish {
+  position: absolute; left: 62.3%; top: 29.5%; width: 34.5%; z-index: 4; pointer-events: none;
+  color: #fff2f9;
+  font-family: 'Noto Serif SC', 'Noto Serif CJK SC', 'Songti SC', 'STSong', 'SimSun', serif;
+  font-size: clamp(22px, 2.3vw, 36px);
+  font-weight: 500;
+  letter-spacing: .14em;
+  line-height: 1.9;
+  text-align: left;
+}
+.stardust-wish p {
+  margin: 0; opacity: 0;
+  text-shadow:
+    0 0 5px rgba(255, 210, 236, .65),
+    0 0 16px rgba(237, 110, 180, .42),
+    0 2px 5px rgba(0, 0, 0, .75);
+  animation: wishIn 1.6s cubic-bezier(.22, .61, .36, 1) forwards;
+}
+.stardust-wish .wish-line { margin-bottom: .28em; }
+.stardust-wish .wish-sign {
+  margin-top: .7em; text-align: right; font-size: .6em; letter-spacing: .1em; color: #f8d9ea;
+}
+.stardust-wish .wish-date {
+  margin-top: .1em; text-align: right; font-size: .56em; letter-spacing: .12em; color: #e9c8dc;
 }
 
 .scene-footer {
@@ -211,6 +233,10 @@ body.dragging { cursor: grabbing; }
   from { opacity: 0; transform: translateY(-8px); }
   to { opacity: 1; transform: translateY(0); }
 }
+@keyframes wishIn {
+  from { opacity: 0; transform: translateY(10px); filter: blur(5px); }
+  to { opacity: 1; transform: translateY(0); filter: blur(0); }
+}
 @keyframes camPulse { 50% { opacity: .35; } }
 
 @media (min-aspect-ratio: 23/10) {
@@ -238,7 +264,10 @@ body.dragging { cursor: grabbing; }
   .mobile-hint { display: inline; }
   .gesture-hint { display: none; }
   .settings { inset: 75px 16px auto; width: auto; max-height: calc(100svh - 95px); padding: 25px; }
-  .letter-accessible { left: 10%; top: 25%; width: 80%; height: 18%; }
+  .stardust-wish {
+    left: 8%; top: 24%; width: 84%;
+    font-size: clamp(17px, 4.7vw, 23px); letter-spacing: .1em; line-height: 1.85; text-align: left;
+  }
   .cam-preview { width: 150px; right: 10px; bottom: 52px; }
   #toast { bottom: 96px; }
 }
