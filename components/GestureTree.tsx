@@ -1,78 +1,13 @@
-import React, { useEffect, useRef, useState } from 'react';
-import * as THREE from 'three';
-import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
-import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
-import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
-import { gsap } from 'gsap';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Landmark, Results } from '../types';
-import { BackgroundMusic } from './music';
-
-const PARTICLE_COUNT = 5000;
-const TREE_HEIGHT = 25;
-const TREE_RADIUS = 10;
-
-// Custom Shader Material for glowing golden particles
-const particleVertexShader = `
-  attribute float size;
-  attribute float alpha;
-  varying vec3 vColor;
-  varying float vAlpha;
-  varying float vSize;
-  
-  void main() {
-    vColor = color;
-    vAlpha = alpha;
-    vSize = size;
-    
-    vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
-    gl_PointSize = size * (300.0 / -mvPosition.z);
-    gl_Position = projectionMatrix * mvPosition;
-  }
-`;
-
-const particleFragmentShader = `
-  uniform float time;
-  varying vec3 vColor;
-  varying float vAlpha;
-  varying float vSize;
-  
-  void main() {
-    vec2 center = gl_PointCoord - vec2(0.5);
-    float dist = length(center);
-    
-    // Enhanced glowing effect with softer, brighter edges
-    float alpha = vAlpha * (1.0 - smoothstep(0.0, 0.6, dist));
-    
-    // Multiple twinkle frequencies for rich sparkle effect
-    float twinkle1 = sin(time * 4.0 + vSize * 15.0) * 0.4 + 0.6;
-    float twinkle2 = sin(time * 6.5 + vSize * 8.0) * 0.3 + 0.7;
-    float twinkle3 = sin(time * 2.0 + vSize * 20.0) * 0.2 + 0.8;
-    float combinedTwinkle = (twinkle1 + twinkle2 + twinkle3) / 3.0;
-    
-    // Preserve original colors while adding sparkle
-    // Only apply golden tint to particles that are already gold/yellow
-    float isGold = step(0.5, vColor.r + vColor.g - vColor.b); // Detect gold/yellow colors
-    vec3 goldenBoost = vec3(1.0, 0.9, 0.6);
-    vec3 colorBoost = mix(vColor, vColor * goldenBoost, isGold * 0.25); // Only boost gold colors
-    
-    // 整体压暗一点，避免大量粒子的加色混合叠成一片惨白（看起来像一团太阳）
-    vec3 sparkleColor = colorBoost * (0.72 + combinedTwinkle * 0.38);
-    
-    // Add inner glow for extra shine (white glow, preserves color)
-    float innerGlow = 1.0 - smoothstep(0.0, 0.3, dist);
-    sparkleColor += vec3(1.0, 1.0, 1.0) * innerGlow * 0.10; // White glow, less intense
-    
-    alpha *= (0.62 + combinedTwinkle * 0.28);
-    
-    gl_FragColor = vec4(sparkleColor, alpha);
-  }
-`;
-
-// 3D Noise function for explosion state
-function noise3D(x: number, y: number, z: number): number {
-  const n = Math.sin(x * 12.9898 + y * 78.233 + z * 37.719) * 43758.5453;
-  return n - Math.floor(n);
-}
+import {
+  StardustEngine,
+  Wish,
+  Palette,
+  PALETTES,
+  PALETTE_NAMES,
+} from './stardust/engine';
+import '../stardust.css';
 
 // MediaPipe 手部关键点连线（21 个关键点的骨架连接关系）
 const HAND_CONNECTIONS: [number, number][] = [
@@ -84,33 +19,50 @@ const HAND_CONNECTIONS: [number, number][] = [
   [0, 17],
 ];
 
+const STORAGE_KEY = 'starlight-christmas';
+const DEFAULT_WISH: Wish = {
+  recipient: '亲爱的你',
+  lines: '圣诞快乐\n愿所有的美好都如约而至',
+  sender: '爱你的我',
+  date: '2026.12.25',
+  color: 'pink',
+};
+const SWATCH_HEX: Record<Palette, string> = {
+  pink: '#df75b5',
+  gold: '#e5be7f',
+  blue: '#8bbfee',
+};
+
+function loadWish(): Wish {
+  const base: Wish = { ...DEFAULT_WISH };
+  try {
+    const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || 'null');
+    if (saved && typeof saved === 'object') {
+      for (const key of Object.keys(base) as (keyof Wish)[]) {
+        const v = (saved as Record<string, unknown>)[key];
+        if (typeof v === 'string') (base as unknown as Record<string, string>)[key] = v;
+      }
+    }
+  } catch {}
+  if (!PALETTES.includes(base.color)) base.color = 'pink';
+  return base;
+}
+
 const GestureTree: React.FC = () => {
-  const containerRef = useRef<HTMLDivElement>(null);
+  // ---------- 引擎 / 画布 refs ----------
+  const sceneRef = useRef<HTMLElement>(null);
+  const universeRef = useRef<HTMLCanvasElement>(null);
+  const magicRef = useRef<HTMLCanvasElement>(null);
+  const engineRef = useRef<StardustEngine | null>(null);
+  const audioRef = useRef<HTMLAudioElement>(null);
+
+  // ---------- 摄像头 / 模型 refs ----------
   const videoRef = useRef<HTMLVideoElement>(null);
   const previewCanvasRef = useRef<HTMLCanvasElement>(null);
-  
-  // UI States
-  const [cameraStatus, setCameraStatus] = useState<'LOADING' | 'ACTIVE' | 'ERROR'>('LOADING');
-  const [interactionState, setInteractionState] = useState<'IDLE' | 'PINCHING'>('IDLE');
-  const [errorMessage, setErrorMessage] = useState<string | null>(null);
-  const [currentTheme, setCurrentTheme] = useState<string>('经典圣诞');
-  const [modelReady, setModelReady] = useState(false);
-  const [handDetected, setHandDetected] = useState(false);
-  const [modelError, setModelError] = useState<string | null>(null);
-  // 右下角角标用的运行诊断信息（排查卡在加载中的问题）
-  const [debugInfo, setDebugInfo] = useState({ sec: 0, frames: 0, sends: 0, done: 0, paused: true, readyState: 0 });
-  // 当前识别到的手势（显示在角标里）
-  const [gestureName, setGestureName] = useState('—');
-  const [musicOn, setMusicOn] = useState(true);
-  const gestureNameRef = useRef('—');
-  const reportGesture = (g: string) => {
-    if (gestureNameRef.current !== g) {
-      gestureNameRef.current = g;
-      setGestureName(g);
-    }
-  };
-
-  // Logic Refs
+  const landmarksRef = useRef<Landmark[][]>([]);
+  const handsRef = useRef<any>(null);
+  const inferenceBusyRef = useRef(false);
+  const lastInferenceAtRef = useRef(0);
   const modelReadyRef = useRef(false);
   const handDetectedRef = useRef(false);
   const modelErrorRef = useRef(false);
@@ -118,552 +70,222 @@ const GestureTree: React.FC = () => {
   const sendDoneRef = useRef(0);
   const frameDrawnRef = useRef(0);
   const cameraActiveAtRef = useRef(0);
-  const handsRef = useRef<any>(null);
-  const inferenceBusyRef = useRef(false);
-  const lastInferenceAtRef = useRef(0);
-  const musicRef = useRef<BackgroundMusic | null>(null);
-  const musicOnRef = useRef(true);
-  const isPinchingRef = useRef(true);
-  const pinchStrengthRef = useRef(1);
-  const rotationTargetRef = useRef({ x: 0, y: 0 });
-  const rotationCurrentRef = useRef({ x: 0, y: 0 });
-  const timeRef = useRef(0);
-  const colorThemeRef = useRef(0);
+
+  // 手势去抖 / 状态 refs
   const wasOneFingerRef = useRef(false);
   const wasTwoFingersRef = useRef(false);
   const wasThreeFingersRef = useRef(false);
-  const isSnowingRef = useRef(false);
-  
-  // Three.js Refs
-  const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
-  const sceneRef = useRef<THREE.Scene | null>(null);
-  const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
-  const composerRef = useRef<EffectComposer | null>(null);
-  const particlesRef = useRef<THREE.Points | null>(null);
-  const treeGroupRef = useRef<THREE.Group | null>(null);
-  const starRef = useRef<THREE.Sprite | null>(null);
-  const trunkRef = useRef<THREE.Mesh | null>(null);
-  const snowParticlesRef = useRef<THREE.Points | null>(null);
-  const fireworksRef = useRef<any[]>([]);
-  
-  // Particle system data
-  const positionsRef = useRef<Float32Array | null>(null);
-  const velocitiesRef = useRef<Float32Array | null>(null);
-  const targetTreeRef = useRef<Float32Array | null>(null);
-  const targetExplodedRef = useRef<Float32Array | null>(null);
-  const sizesRef = useRef<Float32Array | null>(null);
-  const alphasRef = useRef<Float32Array | null>(null);
+  const lastFistXRef = useRef<number | null>(null);
+  const paletteRef = useRef<Palette>(loadWish().color);
+  const snowOnRef = useRef(true);
+  const autoFireworksRef = useRef(true);
+  const musicDesiredRef = useRef(true);
+  const musicOnRef = useRef(false);
+  const gestureNameRef = useRef('—');
+  const toastTimerRef = useRef<number | null>(null);
 
-  // 1. Initialize Three.js with Post-Processing
+  // ---------- UI 状态 ----------
+  const initialWishRef = useRef<Wish | null>(null);
+  if (!initialWishRef.current) initialWishRef.current = loadWish();
+
+  const [wish, setWish] = useState<Wish>(() => initialWishRef.current!);
+  const [palette, setPaletteState] = useState<Palette>(() => initialWishRef.current!.color);
+  const [snowOn, setSnowOn] = useState(true);
+  const [autoFireworks, setAutoFireworks] = useState(true);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [replayKey, setReplayKey] = useState(0);
+  const [toast, setToast] = useState<string | null>(null);
+
+  const [draftRecipient, setDraftRecipient] = useState(DEFAULT_WISH.recipient);
+  const [draftLines, setDraftLines] = useState(DEFAULT_WISH.lines);
+  const [draftSender, setDraftSender] = useState(DEFAULT_WISH.sender);
+  const [draftDate, setDraftDate] = useState(DEFAULT_WISH.date);
+
+  const [cameraStatus, setCameraStatus] = useState<'LOADING' | 'ACTIVE' | 'ERROR'>('LOADING');
+  const [modelReady, setModelReady] = useState(false);
+  const [handDetected, setHandDetected] = useState(false);
+  const [modelError, setModelError] = useState<string | null>(null);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [debugInfo, setDebugInfo] = useState({ sec: 0, frames: 0, sends: 0, done: 0, paused: true, readyState: 0 });
+  const [gestureName, setGestureName] = useState('—');
+  const [musicOn, setMusicOn] = useState(false);
+
+  const reportGesture = useCallback((g: string) => {
+    if (gestureNameRef.current !== g) {
+      gestureNameRef.current = g;
+      setGestureName(g);
+    }
+  }, []);
+
+  const showToast = useCallback((msg: string) => {
+    setToast(msg);
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => setToast(null), 2500);
+  }, []);
+
+  // ---------- 颜色主题 ----------
+  const applyPalette = useCallback(
+    (p: Palette, announce = true) => {
+      paletteRef.current = p;
+      setPaletteState(p);
+      setWish((prev) => ({ ...prev, color: p }));
+      engineRef.current?.setPalette(p);
+      if (announce) showToast(`星光颜色：${PALETTE_NAMES[p]}`);
+    },
+    [showToast]
+  );
+
+  const cyclePalette = useCallback(() => {
+    const cur = paletteRef.current;
+    const next = PALETTES[(PALETTES.indexOf(cur) + 1) % PALETTES.length];
+    applyPalette(next, true);
+  }, [applyPalette]);
+
+  // ---------- 重播 ----------
+  const replay = useCallback(() => {
+    engineRef.current?.replay();
+    setReplayKey((k) => k + 1);
+    const audio = audioRef.current;
+    if (audio && !audio.paused) {
+      try {
+        audio.currentTime = 0;
+      } catch {}
+    }
+  }, []);
+
+  // ---------- 挂载星光引擎 ----------
   useEffect(() => {
-    if (!containerRef.current) return;
-
-    // Scene Setup
-    const scene = new THREE.Scene();
-    scene.background = new THREE.Color(0x000000);
-    scene.fog = new THREE.FogExp2(0x000000, 0.02);
-    sceneRef.current = scene;
-
-    const camera = new THREE.PerspectiveCamera(
-      60,
-      window.innerWidth / window.innerHeight,
-      0.1,
-      1000
-    );
-    camera.position.set(0, 0, 35); 
-    camera.lookAt(0, 0, 0);
-    cameraRef.current = camera;
-
-    const renderer = new THREE.WebGLRenderer({ 
-      antialias: true,
-      powerPreference: 'high-performance',
-        alpha: false, 
-    });
-    renderer.setSize(window.innerWidth, window.innerHeight);
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-    renderer.setClearColor(0x000000);
-    containerRef.current.appendChild(renderer.domElement);
-    rendererRef.current = renderer;
-
-    // Post-Processing Setup (UnrealBloomPass for cinematic glow)
-    const composer = new EffectComposer(renderer);
-    const renderPass = new RenderPass(scene, camera);
-    composer.addPass(renderPass);
-
-    const bloomPass = new UnrealBloomPass(
-      new THREE.Vector2(window.innerWidth, window.innerHeight),
-      0.85, // strength：只留柔和光晕，不再把整棵树烧成一团白光
-      0.35, // radius
-      0.85 // threshold：只让最亮的粒子泛光
-    );
-    composer.addPass(bloomPass);
-    composerRef.current = composer;
-
-    // Particle System Setup
-    const geometry = new THREE.BufferGeometry();
-    const positions = new Float32Array(PARTICLE_COUNT * 3);
-    const velocities = new Float32Array(PARTICLE_COUNT * 3);
-    const targetTree = new Float32Array(PARTICLE_COUNT * 3);
-    const targetExploded = new Float32Array(PARTICLE_COUNT * 3);
-    const colors = new Float32Array(PARTICLE_COUNT * 3);
-    const sizes = new Float32Array(PARTICLE_COUNT);
-    const alphas = new Float32Array(PARTICLE_COUNT);
-    
-    const colorGold = new THREE.Color(0xFFD700);
-    const colorWhite = new THREE.Color(0xFFFFFF);
-    const colorRed = new THREE.Color(0xFF6B6B);
-    const colorGreen = new THREE.Color(0x4ECDC4);
-    const tempColor = new THREE.Color();
-
-    // Initialize particle positions and targets
-    for (let i = 0; i < PARTICLE_COUNT; i++) {
-        const i3 = i * 3;
-
-      // Tree Shape: Linear Cone with Volume-based Density Distribution
-      const randomCheck = Math.random();
-      const layerPct = (i / PARTICLE_COUNT);
-      
-      if (randomCheck > (1 - layerPct * 0.7)) {
-        const redistributedPct = Math.random() * 0.5;
-        const actualLayerPct = redistributedPct;
-        const layerIndex = Math.floor(actualLayerPct * 12);
-        const normalizedY = layerIndex / 12;
-        
-        const linearFactor = 1 - normalizedY;
-        const curvedFactor = Math.pow(1 - normalizedY, 1.3);
-        const layerRadiusMax = TREE_RADIUS * (linearFactor * 0.8 + curvedFactor * 0.2);
-        
-        const GOLDEN_ANGLE = 2.399963229728653;
-        const angle = i * GOLDEN_ANGLE;
-        const r = layerRadiusMax * Math.sqrt(Math.random());
-        
-        let y = -TREE_HEIGHT / 2 + (normalizedY * TREE_HEIGHT);
-        const droop = r * 0.4;
-        y -= droop;
-        
-        const yRandomness = (Math.random() - 0.5) * 0.6;
-        const depthJitter = (Math.random() - 0.5) * (0.8 + normalizedY * 1.2);
-        
-        targetTree[i3] = Math.cos(angle) * r + depthJitter * 0.3;
-        targetTree[i3 + 1] = y + yRandomness;
-        targetTree[i3 + 2] = Math.sin(angle) * r + depthJitter * 0.3;
-      } else {
-        const layerIndex = Math.floor(layerPct * 12);
-        const normalizedY = layerIndex / 12;
-        
-        const linearFactor = 1 - normalizedY;
-        const curvedFactor = Math.pow(1 - normalizedY, 1.3);
-        const layerRadiusMax = TREE_RADIUS * (linearFactor * 0.8 + curvedFactor * 0.2);
-        
-        const minRadius = 0.2;
-        const finalRadius = Math.max(minRadius, layerRadiusMax);
-        
-        const GOLDEN_ANGLE = 2.399963229728653;
-        const angle = i * GOLDEN_ANGLE;
-        const r = finalRadius * Math.sqrt(Math.random());
-        
-        let y = -TREE_HEIGHT / 2 + (normalizedY * TREE_HEIGHT);
-        const droop = r * 0.4;
-        y -= droop;
-        
-        const yRandomness = (Math.random() - 0.5) * 0.6;
-        const depthJitter = (Math.random() - 0.5) * (0.8 + normalizedY * 1.2);
-        
-        targetTree[i3] = Math.cos(angle) * r + depthJitter * 0.3;
-        targetTree[i3 + 1] = y + yRandomness;
-        targetTree[i3 + 2] = Math.sin(angle) * r + depthJitter * 0.3;
-      }
-
-      // Exploded State (3D Noise Distribution)
-      const spread = 60;
-      const noiseX = noise3D(i, 0, 0);
-      const noiseY = noise3D(0, i, 0);
-      const noiseZ = noise3D(0, 0, i);
-      
-      targetExploded[i3] = (noiseX - 0.5) * spread;
-      targetExploded[i3 + 1] = (noiseY - 0.5) * spread;
-      targetExploded[i3 + 2] = (noiseZ - 0.5) * spread;
-
-      // 默认直接以圣诞树形态开场（不再是一屏散开的发光粒子），张开手掌才会炸开成星尘
-      positions[i3] = targetTree[i3];
-      positions[i3 + 1] = targetTree[i3 + 1];
-      positions[i3 + 2] = targetTree[i3 + 2];
-
-      // Initial velocities (zero)
-      velocities[i3] = 0;
-      velocities[i3 + 1] = 0;
-      velocities[i3 + 2] = 0;
-
-      // Colors (Christmas theme - balanced distribution)
-        const rand = Math.random();
-      if (rand > 0.7) {
-        tempColor.copy(colorWhite).multiplyScalar(1.3);
-      } else if (rand > 0.4) {
-        tempColor.copy(colorGold).multiplyScalar(1.5);
-      } else if (rand > 0.25) {
-        tempColor.copy(colorRed).multiplyScalar(1.2);
-      } else {
-        tempColor.copy(colorGreen);
-      }
-
-        colors[i3] = tempColor.r;
-      colors[i3 + 1] = tempColor.g;
-      colors[i3 + 2] = tempColor.b;
-
-      // Sizes and alphas (variation for depth)
-      sizes[i] = 0.42 + Math.random() * 0.30;
-      alphas[i] = 0.55 + Math.random() * 0.35;
+    const scene = sceneRef.current;
+    const canvas = universeRef.current;
+    const overlay = magicRef.current;
+    if (!scene || !canvas || !overlay) return;
+    let engine: StardustEngine;
+    try {
+      engine = new StardustEngine(scene, canvas, overlay, initialWishRef.current!);
+    } catch (e) {
+      console.error('stardust engine init failed', e);
+      return;
     }
-
-    geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3).setUsage(THREE.DynamicDrawUsage));
-    geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
-    geometry.setAttribute('size', new THREE.BufferAttribute(sizes, 1));
-    geometry.setAttribute('alpha', new THREE.BufferAttribute(alphas, 1));
-
-    // Custom Shader Material
-    const material = new THREE.ShaderMaterial({
-      uniforms: {
-        time: { value: 0 },
-      },
-      vertexShader: particleVertexShader,
-      fragmentShader: particleFragmentShader,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-        transparent: true,
-      vertexColors: true,
-    });
-
-    const particles = new THREE.Points(geometry, material);
-    particlesRef.current = particles;
-    
-    // Group for rotation
-    const treeGroup = new THREE.Group();
-    treeGroup.add(particles);
-    // 向上移动整棵树，上下都留有空白
-    treeGroup.position.y = 2; // 向上移动2个单位，上下平衡
-    scene.add(treeGroup);
-    treeGroupRef.current = treeGroup;
-
-    // Store refs
-    positionsRef.current = positions;
-    velocitiesRef.current = velocities;
-    targetTreeRef.current = targetTree;
-    targetExplodedRef.current = targetExploded;
-    sizesRef.current = sizes;
-    alphasRef.current = alphas;
-
-    // Star Sprite (brighter at tree top)
-    const starCanvas = document.createElement('canvas');
-    starCanvas.width = 128;
-    starCanvas.height = 128;
-    const starCtx = starCanvas.getContext('2d');
-    if (starCtx) {
-      const grad = starCtx.createRadialGradient(64, 64, 0, 64, 64, 64);
-      grad.addColorStop(0, 'rgba(255, 255, 255, 1)');
-      grad.addColorStop(0.3, 'rgba(255, 215, 0, 0.9)');
-      grad.addColorStop(0.6, 'rgba(255, 215, 0, 0.3)');
-      grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
-      starCtx.fillStyle = grad;
-      starCtx.fillRect(0, 0, 128, 128);
-    }
-    const starTexture = new THREE.CanvasTexture(starCanvas);
-    const starMaterial = new THREE.SpriteMaterial({
-      map: starTexture,
-      blending: THREE.AdditiveBlending,
-      transparent: true,
-    });
-    const star = new THREE.Sprite(starMaterial);
-    star.scale.set(0, 0, 1);
-    star.position.set(0, TREE_HEIGHT / 2 + 0.5, 0);
-    treeGroup.add(star);
-    starRef.current = star;
-
-    // Tree Trunk (长度9，明显可见)
-    // 高度 9，从树底部向下延伸
-    const trunkGeometry = new THREE.CylinderGeometry(1.0, 1.6, 9, 16);
-    const trunkMaterial = new THREE.MeshStandardMaterial({
-      color: 0x4A2511, // 深棕色
-      roughness: 0.9,
-      metalness: 0.1,
-    });
-    const trunk = new THREE.Mesh(trunkGeometry, trunkMaterial);
-    // 位置：树底部在 -12.5，树干高度9，中心在 -12.5 - 4.5 = -17
-    // 树干从 -21.5 延伸到 -12.5（刚好连接树底部）
-    trunk.position.set(0, -TREE_HEIGHT / 2 - 4.5, 0);
-    trunk.visible = false;
-    treeGroup.add(trunk);
-    trunkRef.current = trunk;
-
-    const ambientLight = new THREE.AmbientLight(0xffffff, 0.3);
-    scene.add(ambientLight);
-    
-    const directionalLight = new THREE.DirectionalLight(0xffffff, 0.5);
-    directionalLight.position.set(5, 10, 5);
-    scene.add(directionalLight);
-
-    // Snow Particle System
-    const SNOW_COUNT = 1000;
-    const snowGeometry = new THREE.BufferGeometry();
-    const snowPositions = new Float32Array(SNOW_COUNT * 3);
-    
-    for (let i = 0; i < SNOW_COUNT; i++) {
-      snowPositions[i * 3] = (Math.random() - 0.5) * 60;
-      snowPositions[i * 3 + 1] = Math.random() * 40 + 10;
-      snowPositions[i * 3 + 2] = (Math.random() - 0.5) * 60;
-    }
-    
-    snowGeometry.setAttribute('position', new THREE.BufferAttribute(snowPositions, 3).setUsage(THREE.DynamicDrawUsage));
-    
-    const snowMaterial = new THREE.PointsMaterial({
-      size: 0.3,
-      color: 0xffffff,
-      transparent: true,
-      opacity: 0.8,
-      blending: THREE.AdditiveBlending,
-    });
-    
-    const snowParticles = new THREE.Points(snowGeometry, snowMaterial);
-    snowParticles.visible = false;
-    scene.add(snowParticles);
-    snowParticlesRef.current = snowParticles;
-
-    // Animation Loop with Physics
-    let animationFrameId: number;
-    const GRAVITY_STRENGTH = 0.35;
-    const EXPLOSION_STRENGTH = 0.25;
-    const DAMPING = 0.90;
-    const BROWN_MOTION = 0.03;
-    
-    const animate = () => {
-        animationFrameId = requestAnimationFrame(animate);
-      timeRef.current += 0.016;
-
-      if (!rendererRef.current || !composerRef.current) return;
-
-      const positions = positionsRef.current!;
-      const velocities = velocitiesRef.current!;
-      const targetTree = targetTreeRef.current!;
-      const targetExploded = targetExplodedRef.current!;
-      const material = particlesRef.current!.material as THREE.ShaderMaterial;
-
-      material.uniforms.time.value = timeRef.current;
-
-      const isPinching = isPinchingRef.current;
-      const pinchStrength = pinchStrengthRef.current;
-        
-        for (let i = 0; i < PARTICLE_COUNT; i++) {
-            const i3 = i * 3;
-        const x = positions[i3];
-        const y = positions[i3 + 1];
-        const z = positions[i3 + 2];
-
-        let targetX, targetY, targetZ;
-        
-        if (pinchStrength > 0.01) {
-          targetX = targetTree[i3];
-          targetY = targetTree[i3 + 1];
-          targetZ = targetTree[i3 + 2];
-
-          const dx = targetX - x;
-          const dy = targetY - y;
-          const dz = targetZ - z;
-          const dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
-
-          if (dist > 0.01) {
-            const force = GRAVITY_STRENGTH * pinchStrength;
-            velocities[i3] += (dx / dist) * force;
-            velocities[i3 + 1] += (dy / dist) * force;
-            velocities[i3 + 2] += (dz / dist) * force;
-          }
-            } else {
-          targetX = targetExploded[i3];
-          targetY = targetExploded[i3 + 1];
-          targetZ = targetExploded[i3 + 2];
-
-          const dx = targetX - x;
-          const dy = targetY - y;
-          const dz = targetZ - z;
-          const dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
-
-          if (dist > 0.01) {
-            const force = EXPLOSION_STRENGTH;
-            velocities[i3] += (dx / dist) * force;
-            velocities[i3 + 1] += (dy / dist) * force;
-            velocities[i3 + 2] += (dz / dist) * force;
-          }
-
-          velocities[i3] += (Math.random() - 0.5) * BROWN_MOTION;
-          velocities[i3 + 1] += (Math.random() - 0.5) * BROWN_MOTION;
-          velocities[i3 + 2] += (Math.random() - 0.5) * BROWN_MOTION;
-        }
-
-        velocities[i3] *= DAMPING;
-        velocities[i3 + 1] *= DAMPING;
-        velocities[i3 + 2] *= DAMPING;
-
-        positions[i3] += velocities[i3];
-        positions[i3 + 1] += velocities[i3 + 1];
-        positions[i3 + 2] += velocities[i3 + 2];
-      }
-
-        geometry.attributes.position.needsUpdate = true;
-
-      // Star Animation
-      if (starRef.current) {
-        const targetScale = isPinching ? 3.4 + Math.sin(timeRef.current * 4) * 0.8 : 0;
-        gsap.to(starRef.current.scale, {
-          x: targetScale,
-          y: targetScale,
-          duration: 0.5,
-          ease: 'power2.out',
-        });
-      }
-
-      // Trunk Animation
-      if (trunkRef.current) {
-        trunkRef.current.visible = isPinching;
-        trunkRef.current.rotation.y += 0.001;
-      }
-
-      // Snow Animation
-      if (snowParticlesRef.current && snowParticlesRef.current.visible) {
-        const snowPos = snowParticlesRef.current.geometry.attributes.position.array as Float32Array;
-        const SNOW_COUNT = snowPos.length / 3;
-        
-        for (let i = 0; i < SNOW_COUNT; i++) {
-          const i3 = i * 3;
-          snowPos[i3 + 1] -= 0.05 + Math.sin(timeRef.current + i) * 0.02;
-          snowPos[i3] += Math.sin(timeRef.current * 0.5 + i) * 0.02;
-          
-          if (snowPos[i3 + 1] < -15) {
-            snowPos[i3 + 1] = 40;
-            snowPos[i3] = (Math.random() - 0.5) * 60;
-            snowPos[i3 + 2] = (Math.random() - 0.5) * 60;
-          }
-        }
-        snowParticlesRef.current.geometry.attributes.position.needsUpdate = true;
-      }
-
-      // Fireworks Animation with enhanced effects
-      const activeFireworks = fireworksRef.current.filter(fw => fw.active);
-      activeFireworks.forEach(fw => {
-        fw.age += 0.016;
-        if (fw.age > fw.lifetime) {
-          fw.active = false;
-          if (fw.particles) {
-            scene.remove(fw.particles);
-            fw.particles.geometry.dispose();
-            (fw.particles.material as THREE.Material).dispose();
-          }
-          return;
-        }
-        
-        if (fw.particles) {
-          const positions = fw.particles.geometry.attributes.position.array as Float32Array;
-          const velocities = fw.velocities;
-          const colors = fw.particles.geometry.attributes.color.array as Float32Array;
-          
-          for (let i = 0; i < positions.length / 3; i++) {
-            const i3 = i * 3;
-            
-            // 位置更新
-            positions[i3] += velocities[i3];
-            positions[i3 + 1] += velocities[i3 + 1];
-            positions[i3 + 2] += velocities[i3 + 2];
-            
-            // 重力效果（增强）
-            velocities[i3 + 1] -= 0.015;
-            
-            // 空气阻力
-            velocities[i3] *= 0.97;
-            velocities[i3 + 1] *= 0.97;
-            velocities[i3 + 2] *= 0.97;
-            
-            // 颜色渐变到白色（后期变亮效果）
-            const ageFactor = fw.age / fw.lifetime;
-            if (ageFactor > 0.5) {
-              const whiteMix = (ageFactor - 0.5) * 0.6; // 后半段逐渐变白
-              colors[i3] = colors[i3] * (1 - whiteMix) + whiteMix;
-              colors[i3 + 1] = colors[i3 + 1] * (1 - whiteMix) + whiteMix;
-              colors[i3 + 2] = colors[i3 + 2] * (1 - whiteMix) + whiteMix;
-            }
-          }
-          
-          fw.particles.geometry.attributes.position.needsUpdate = true;
-          fw.particles.geometry.attributes.color.needsUpdate = true;
-          
-          // 非线性透明度衰减（先亮后快速消失）
-          const ageFactor = fw.age / fw.lifetime;
-          const opacity = ageFactor < 0.7 ? 1.0 : (1 - (ageFactor - 0.7) / 0.3);
-          (fw.particles.material as THREE.PointsMaterial).opacity = opacity;
-        }
-      });
-
-      // Rotation Control
-      const targetRotX = rotationTargetRef.current.y * 1.8;
-      const targetRotY = -rotationTargetRef.current.x * 2.5;
-
-      if (isPinching) {
-        gsap.to(rotationCurrentRef.current, {
-          x: targetRotX,
-          y: targetRotY,
-          duration: 0.8,
-          ease: 'power2.out',
-        });
-      } else {
-        rotationCurrentRef.current.y += 0.002;
-      }
-
-      if (treeGroupRef.current) {
-        treeGroupRef.current.rotation.x = rotationCurrentRef.current.x;
-        treeGroupRef.current.rotation.y = rotationCurrentRef.current.y;
-      }
-
-      composer.render();
-    };
-
-    animate();
-
-    const handleResize = () => {
-      if (!cameraRef.current || !rendererRef.current || !composerRef.current) return;
-        cameraRef.current.aspect = window.innerWidth / window.innerHeight;
-        cameraRef.current.updateProjectionMatrix();
-        rendererRef.current.setSize(window.innerWidth, window.innerHeight);
-      composerRef.current.setSize(window.innerWidth, window.innerHeight);
-    };
-    window.addEventListener('resize', handleResize);
-
+    engine.setAutoFireworks(autoFireworksRef.current);
+    engine.setSnowEnabled(true);
+    engineRef.current = engine;
     return () => {
-        window.removeEventListener('resize', handleResize);
-        cancelAnimationFrame(animationFrameId);
-        if (rendererRef.current) {
-             const domEl = rendererRef.current.domElement;
-             if (domEl && domEl.parentNode) domEl.parentNode.removeChild(domEl);
-             rendererRef.current.dispose();
-             rendererRef.current = null;
-        }
-      if (composerRef.current) {
-        composerRef.current.dispose();
-        composerRef.current = null;
-        }
-        geometry.dispose();
-        material.dispose();
-        starMaterial.dispose();
-      starTexture.dispose();
+      engine.dispose();
+      engineRef.current = null;
     };
-  }, []); 
+  }, []);
 
-  // 识别结果里最新一帧的手部关键点（由 MediaPipe 回调写入，预览循环读取）
-  const landmarksRef = useRef<Landmark[][]>([]);
+  useEffect(() => {
+    autoFireworksRef.current = autoFireworks;
+    engineRef.current?.setAutoFireworks(autoFireworks);
+  }, [autoFireworks]);
 
-  // 在右下角预览画布上绘制摄像头画面 + 手部关键点骨架
-  // 注意：渲染走独立的 requestAnimationFrame 循环，不依赖 MediaPipe 回调，
-  // 这样即使手势模型还在加载/识别失败，摄像头画面也能正常显示。
+  // ---------- 背景音乐（参考站本地音轨，循环播放；浏览器要求先有交互才能出声） ----------
+  useEffect(() => {
+    const audio = audioRef.current;
+    if (!audio) return;
+    audio.volume = 0.55;
+    let cancelled = false;
+    const tryPlay = () => {
+      if (cancelled || !musicDesiredRef.current || !audio.paused) return;
+      audio
+        .play()
+        .then(() => {
+          if (!cancelled) setMusicOn(true);
+        })
+        .catch(() => {});
+    };
+    const onGesture = () => tryPlay();
+    window.addEventListener('pointerdown', onGesture);
+    window.addEventListener('keydown', onGesture);
+    return () => {
+      cancelled = true;
+      window.removeEventListener('pointerdown', onGesture);
+      window.removeEventListener('keydown', onGesture);
+    };
+  }, []);
+
+  const toggleMusic = async () => {
+    const audio = audioRef.current;
+    if (!audio) return;
+    if (audio.paused) {
+      musicDesiredRef.current = true;
+      try {
+        await audio.play();
+        setMusicOn(true);
+        showToast('音乐已开启');
+      } catch {
+        setMusicOn(false);
+        showToast('音乐暂时无法播放，请再试一次');
+      }
+    } else {
+      audio.pause();
+      musicDesiredRef.current = false;
+      setMusicOn(false);
+    }
+  };
+
+  useEffect(() => {
+    musicOnRef.current = musicOn;
+  }, [musicOn]);
+
+  // ---------- 全屏 / 设置面板 ----------
+  const toggleFullscreen = async () => {
+    try {
+      if (document.fullscreenElement) await document.exitFullscreen();
+      else if (sceneRef.current?.requestFullscreen) await sceneRef.current.requestFullscreen();
+      else showToast('可横屏欣赏完整星空');
+    } catch {
+      showToast('当前浏览器暂不支持全屏');
+    }
+  };
+
+  const openSettings = () => {
+    setDraftRecipient(wish.recipient);
+    setDraftLines(wish.lines);
+    setDraftSender(wish.sender);
+    setDraftDate(wish.date);
+    setSettingsOpen(true);
+  };
+  const closeSettings = () => setSettingsOpen(false);
+
+  useEffect(() => {
+    if (!settingsOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setSettingsOpen(false);
+    };
+    window.addEventListener('keydown', onKey);
+    const t = window.setTimeout(() => document.getElementById('recipient')?.focus(), 30);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      window.clearTimeout(t);
+    };
+  }, [settingsOpen]);
+
+  const submitWish = (e: React.FormEvent) => {
+    e.preventDefault();
+    const next: Wish = {
+      recipient: draftRecipient.trim() || '亲爱的你',
+      lines: draftLines.trim() || '圣诞快乐',
+      sender: draftSender.trim() || '爱你的我',
+      date: draftDate.trim(),
+      color: paletteRef.current,
+    };
+    setWish(next);
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+    } catch {}
+    engineRef.current?.setWish(next);
+    setSettingsOpen(false);
+    replay();
+    showToast('你的祝福，正在被星光点亮');
+  };
+
+  // ---------- 右下角摄像头预览：画面 + 手部骨架 ----------
   const drawPreview = () => {
     const video = videoRef.current;
     const canvas = previewCanvasRef.current;
     if (!video || !canvas) return;
-    // 视频还没出第一帧数据时跳过，避免画出黑帧
     if (video.readyState < 2 || !video.videoWidth || !video.videoHeight) return;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
@@ -684,13 +306,11 @@ const GestureTree: React.FC = () => {
     if (hands && hands.length > 0) {
       const lineWidth = Math.max(2, w / 160);
       const dotRadius = Math.max(2.5, w / 90);
-
-      ctx.strokeStyle = 'rgba(255, 215, 0, 0.95)';
+      ctx.strokeStyle = 'rgba(255, 192, 222, 0.95)';
       ctx.lineWidth = lineWidth;
       ctx.lineCap = 'round';
-      ctx.shadowColor = 'rgba(255, 215, 0, 0.9)';
+      ctx.shadowColor = 'rgba(237, 90, 171, 0.9)';
       ctx.shadowBlur = 8;
-
       for (const landmarks of hands) {
         for (const [a, b] of HAND_CONNECTIONS) {
           ctx.beginPath();
@@ -699,22 +319,13 @@ const GestureTree: React.FC = () => {
           ctx.stroke();
         }
       }
-
-      // 关掉阴影再画节点，避免圆点发糊
       ctx.shadowBlur = 0;
-      ctx.fillStyle = '#ffffff';
+      ctx.fillStyle = '#fff4fa';
       for (const landmarks of hands) {
         for (let i = 0; i < landmarks.length; i++) {
           ctx.beginPath();
-          // 指尖节点稍微放大，方便看出伸出了几根手指
           const isTip = i === 4 || i === 8 || i === 12 || i === 16 || i === 20;
-          ctx.arc(
-            landmarks[i].x * w,
-            landmarks[i].y * h,
-            isTip ? dotRadius * 1.4 : dotRadius,
-            0,
-            Math.PI * 2
-          );
+          ctx.arc(landmarks[i].x * w, landmarks[i].y * h, isTip ? dotRadius * 1.4 : dotRadius, 0, Math.PI * 2);
           ctx.fill();
         }
       }
@@ -722,15 +333,15 @@ const GestureTree: React.FC = () => {
     ctx.restore();
   };
 
-  // 2. 初始化摄像头与 MediaPipe Hands
-  //    推理改由下方 rAF 预览循环统一驱动，不再依赖 camera_utils 里基于 video.currentTime 的调度
-  //    （那个调度在部分浏览器/场景下一帧都不触发 onFrame，就会一直卡在 LOADING MODEL…）
+  // ---------- 摄像头 + MediaPipe Hands 初始化 ----------
   useEffect(() => {
     let handsInstance: any = null;
     let stream: MediaStream | null = null;
     let isMounted = true;
 
     const initCamera = async () => {
+      // 调试开关：地址栏带 ?nocam 时只渲染星光场景，不打开摄像头（方便无摄像头环境预览）
+      if (new URLSearchParams(window.location.search).has('nocam')) return;
       try {
         let attempts = 0;
         while (!window.Hands && attempts < 100) {
@@ -750,7 +361,6 @@ const GestureTree: React.FC = () => {
           throw new Error('当前浏览器不支持摄像头访问（getUserMedia 不可用）');
         }
 
-        // 1) 打开摄像头
         stream = await navigator.mediaDevices.getUserMedia({
           video: { facingMode: 'user', width: 640, height: 480 },
           audio: false,
@@ -765,11 +375,9 @@ const GestureTree: React.FC = () => {
         cameraActiveAtRef.current = performance.now();
         setCameraStatus('ACTIVE');
 
-        // 2) 创建 Hands 实例（模型/wasm 从本地 public/mediapipe/hands 加载，不走外部 CDN）
         handsInstance = new window.Hands({
           locateFile: (file: string) => `/gesture-christmas-tree-2/mediapipe/hands/${file}`,
         });
-
         handsInstance.setOptions({
           maxNumHands: 1,
           modelComplexity: 1,
@@ -778,23 +386,21 @@ const GestureTree: React.FC = () => {
         });
 
         handsInstance.onResults((results: Results) => {
-                if (!isMounted) return;
+          if (!isMounted) return;
+          landmarksRef.current = results.multiHandLandmarks || [];
+          if (!modelReadyRef.current) {
+            modelReadyRef.current = true;
+            setModelReady(true);
+          }
+          const hasHand = landmarksRef.current.length > 0;
+          if (hasHand !== handDetectedRef.current) {
+            handDetectedRef.current = hasHand;
+            setHandDetected(hasHand);
+          }
 
-                // 记录最新识别结果，供预览循环叠加骨架；并标记模型可用
-                landmarksRef.current = results.multiHandLandmarks || [];
-                if (!modelReadyRef.current) {
-                  modelReadyRef.current = true;
-                  setModelReady(true);
-                }
-                const hasHand = landmarksRef.current.length > 0;
-                if (hasHand !== handDetectedRef.current) {
-                  handDetectedRef.current = hasHand;
-                  setHandDetected(hasHand);
-                }
-                
-                if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
-                    const landmarks = results.multiHandLandmarks[0];
-            const wrist = landmarks[0];
+          const engine = engineRef.current;
+          if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
+            const landmarks = results.multiHandLandmarks[0];
             const thumbTip = landmarks[4];
             const indexTip = landmarks[8];
             const middleTip = landmarks[12];
@@ -802,246 +408,84 @@ const GestureTree: React.FC = () => {
             const pinkyTip = landmarks[20];
             const palmBase = landmarks[9];
 
-            // More sensitive detection with improved thresholds
             const indexCurled = Math.abs(indexTip.y - palmBase.y) < 0.12;
             const middleCurled = Math.abs(middleTip.y - palmBase.y) < 0.12;
             const ringCurled = Math.abs(ringTip.y - palmBase.y) < 0.12;
             const pinkyCurled = Math.abs(pinkyTip.y - palmBase.y) < 0.12;
             const thumbCurled = Math.abs(thumbTip.y - palmBase.y) < 0.18;
 
-            // Extended means clearly above palm
             const indexExtended = Math.abs(indexTip.y - palmBase.y) > 0.15;
             const middleExtended = Math.abs(middleTip.y - palmBase.y) > 0.15;
             const ringExtended = Math.abs(ringTip.y - palmBase.y) > 0.15;
             const pinkyExtended = Math.abs(pinkyTip.y - palmBase.y) > 0.15;
 
-            const fingersCurled = [indexCurled, middleCurled, ringCurled, pinkyCurled].filter(x => x).length;
-            const fingersExtended = [indexExtended, middleExtended, ringExtended, pinkyExtended].filter(x => x).length;
+            const fingersCurled = [indexCurled, middleCurled, ringCurled, pinkyCurled].filter((x) => x).length;
             const isFist = fingersCurled >= 3 && thumbCurled;
-
-            // More lenient finger counting (1, 2, 3)
-            // One finger: Only index is clearly extended, others are clearly not
             const isOneFinger = indexExtended && !middleExtended && !ringExtended && !pinkyExtended;
-            
-            // Two fingers: Index and middle extended, others not
             const isTwoFingers = indexExtended && middleExtended && !ringExtended && !pinkyExtended;
-            
-            // Three fingers: Index, middle, ring extended, pinky not
             const isThreeFingers = indexExtended && middleExtended && ringExtended && !pinkyExtended;
 
-            // 把当前识别到的手势显示在预览角标里，方便确认手势有没有被识别到
             reportGesture(
-              isFist ? '✊ 握拳' :
-              isOneFinger ? '☝️ 1指' :
-              isTwoFingers ? '✌️ 2指' :
-              isThreeFingers ? '🤟 3指' :
-              '🖐️ 张开'
+              isFist
+                ? '✊ 握拳'
+                : isOneFinger
+                ? '☝️ 1指'
+                : isTwoFingers
+                ? '✌️ 2指'
+                : isThreeFingers
+                ? '🤟 3指'
+                : '🖐️ 张开'
             );
 
-            // Handle gestures with priority
+            // 1 指：切换星光颜色（玫瑰粉 → 香槟金 → 冰川蓝）
             if (isOneFinger && !wasOneFingerRef.current) {
-              // 1 finger: 切换颜色主题
               wasOneFingerRef.current = true;
-
-              const oldTheme = colorThemeRef.current;
-              const newTheme = (oldTheme + 1) % 3;
-              colorThemeRef.current = newTheme;
-
-              const themeNames = ['经典圣诞', '冰雪奇缘', '梦幻粉紫'];
-              setCurrentTheme(themeNames[newTheme]);
-
-              if (particlesRef.current) {
-                const colors = particlesRef.current.geometry.attributes.color.array as Float32Array;
-                const colorGold = new THREE.Color(0xFFD700);
-                const colorWhite = new THREE.Color(0xFFFFFF);
-                const colorRed = new THREE.Color(0xFF6B6B);
-                const colorGreen = new THREE.Color(0x4ECDC4);
-                const colorBlue = new THREE.Color(0x4169E1);
-                const colorSilver = new THREE.Color(0xC0C0C0);
-                const colorPink = new THREE.Color(0xFF69B4);
-                const colorPurple = new THREE.Color(0x9370DB);
-
-                for (let i = 0; i < PARTICLE_COUNT; i++) {
-                  const i3 = i * 3;
-                  const rand = Math.random();
-                  let tempColor = new THREE.Color();
-
-                  if (newTheme === 0) {
-                    if (rand > 0.7) tempColor.copy(colorWhite).multiplyScalar(1.3);
-                    else if (rand > 0.4) tempColor.copy(colorGold).multiplyScalar(1.5);
-                    else if (rand > 0.25) tempColor.copy(colorRed).multiplyScalar(1.2);
-                    else tempColor.copy(colorGreen);
-                  } else if (newTheme === 1) {
-                    if (rand > 0.6) tempColor.copy(colorWhite).multiplyScalar(1.4);
-                    else if (rand > 0.3) tempColor.copy(colorBlue).multiplyScalar(1.5);
-                    else tempColor.copy(colorSilver).multiplyScalar(1.3);
-                  } else {
-                    if (rand > 0.6) tempColor.copy(colorWhite).multiplyScalar(1.4);
-                    else if (rand > 0.3) tempColor.copy(colorPink).multiplyScalar(1.5);
-                    else tempColor.copy(colorPurple).multiplyScalar(1.3);
-                  }
-
-                  colors[i3] = tempColor.r;
-                  colors[i3 + 1] = tempColor.g;
-                  colors[i3 + 2] = tempColor.b;
-                }
-                particlesRef.current.geometry.attributes.color.needsUpdate = true;
-              }
+              cyclePalette();
             } else if (!isOneFinger) {
               wasOneFingerRef.current = false;
             }
 
-            if (isTwoFingers && !wasTwoFingersRef.current && !isSnowingRef.current) {
-              // 2 fingers: 飘雪
+            // 2 指：开 / 关飘雪
+            if (isTwoFingers && !wasTwoFingersRef.current) {
               wasTwoFingersRef.current = true;
-              isSnowingRef.current = true;
-
-              if (snowParticlesRef.current) {
-                snowParticlesRef.current.visible = true;
-              }
-
-              setTimeout(() => {
-                isSnowingRef.current = false;
-                if (snowParticlesRef.current) {
-                  snowParticlesRef.current.visible = false;
-                }
-              }, 10000);
+              const next = !snowOnRef.current;
+              snowOnRef.current = next;
+              setSnowOn(next);
+              engine?.setSnowEnabled(next);
+              showToast(next ? '飘雪：开启' : '飘雪：关闭');
             } else if (!isTwoFingers) {
               wasTwoFingersRef.current = false;
             }
 
+            // 3 指：烟花
             if (isThreeFingers && !wasThreeFingersRef.current) {
-              // 3 fingers: 烟花 - 多层爆炸效果
               wasThreeFingersRef.current = true;
-
-              const fireworkPos = {
-                x: (palmBase.x - 0.5) * 40,
-                y: (palmBase.y - 0.5) * -30 + 10,
-                z: 0
-              };
-
-              // 创建3个不同层次的烟花（多层爆炸）
-              const layers = [
-                { count: 200, speed: 0.8, size: 0.8, delay: 0 },      // 外层：快速、大粒子
-                { count: 150, speed: 0.5, size: 0.6, delay: 0.1 },   // 中层：中速、中粒子
-                { count: 100, speed: 0.3, size: 0.4, delay: 0.2 },   // 内层：慢速、小粒子
-              ];
-
-              layers.forEach((layer, layerIndex) => {
-                setTimeout(() => {
-                  const FW_PARTICLES = layer.count;
-                  const fwGeometry = new THREE.BufferGeometry();
-                  const fwPositions = new Float32Array(FW_PARTICLES * 3);
-                  const fwVelocities = new Float32Array(FW_PARTICLES * 3);
-                  const fwColors = new Float32Array(FW_PARTICLES * 3);
-                  const fwSizes = new Float32Array(FW_PARTICLES);
-
-                  // 每层不同颜色，更丰富
-                  const fwColor1 = new THREE.Color();
-                  const fwColor2 = new THREE.Color();
-                  fwColor1.setHSL(Math.random(), 1.0, 0.6);
-                  fwColor2.setHSL((Math.random() + 0.3) % 1.0, 1.0, 0.7); // 互补色
-
-                  for (let i = 0; i < FW_PARTICLES; i++) {
-                    fwPositions[i * 3] = fireworkPos.x;
-                    fwPositions[i * 3 + 1] = fireworkPos.y;
-                    fwPositions[i * 3 + 2] = fireworkPos.z;
-
-                    // 球形均匀分布
-                    const theta = Math.random() * Math.PI * 2;
-                    const phi = Math.acos(2 * Math.random() - 1); // 均匀球面分布
-                    const speed = (Math.random() * 0.4 + 0.8) * layer.speed;
-
-                    fwVelocities[i * 3] = Math.sin(phi) * Math.cos(theta) * speed;
-                    fwVelocities[i * 3 + 1] = Math.sin(phi) * Math.sin(theta) * speed;
-                    fwVelocities[i * 3 + 2] = Math.cos(phi) * speed;
-
-                    // 渐变颜色（从颜色1到颜色2）
-                    const colorMix = i / FW_PARTICLES;
-                    const tempColor = new THREE.Color().lerpColors(fwColor1, fwColor2, colorMix);
-                    
-                    fwColors[i * 3] = tempColor.r;
-                    fwColors[i * 3 + 1] = tempColor.g;
-                    fwColors[i * 3 + 2] = tempColor.b;
-                    
-                    // 粒子大小变化
-                    fwSizes[i] = layer.size * (0.8 + Math.random() * 0.4);
-                  }
-
-                  fwGeometry.setAttribute('position', new THREE.BufferAttribute(fwPositions, 3).setUsage(THREE.DynamicDrawUsage));
-                  fwGeometry.setAttribute('color', new THREE.BufferAttribute(fwColors, 3));
-                  fwGeometry.setAttribute('size', new THREE.BufferAttribute(fwSizes, 1));
-
-                  const fwMaterial = new THREE.PointsMaterial({
-                    size: layer.size,
-                    vertexColors: true,
-                    blending: THREE.AdditiveBlending,
-                    transparent: true,
-                    sizeAttenuation: true, // 距离衰减
-                  });
-
-                  const fwParticles = new THREE.Points(fwGeometry, fwMaterial);
-                  sceneRef.current?.add(fwParticles);
-
-                  fireworksRef.current.push({
-                    particles: fwParticles,
-                    velocities: fwVelocities,
-                    age: 0,
-                    lifetime: 3.0, // 增加到3秒
-                    active: true,
-                    layerIndex: layerIndex
-                  });
-                }, layer.delay * 1000);
-              });
-
-              // Star flash
-              if (starRef.current && isPinchingRef.current) {
-                gsap.to(starRef.current.scale, {
-                  x: 10,
-                  y: 10,
-                  duration: 0.2,
-                  ease: 'power2.out',
-                  yoyo: true,
-                  repeat: 1,
-                });
-              }
+              const x = (1 - palmBase.x) * window.innerWidth;
+              const y = palmBase.y * window.innerHeight;
+              engine?.fireworkShow(x, y);
+              showToast('烟花绽放 ✨');
             } else if (!isThreeFingers) {
               wasThreeFingersRef.current = false;
             }
 
-            // Fist gesture for tree control
             if (isFist) {
-              const strength = fingersCurled / 4.0;
-              gsap.to(pinchStrengthRef, {
-                current: strength,
-                duration: 0.3,
-                ease: 'power2.out',
-              });
-                        isPinchingRef.current = true;
-                        setInteractionState('PINCHING');
-                        
-              const cx = palmBase.x;
-              const cy = palmBase.y;
-                        rotationTargetRef.current = {
-                            x: (cx - 0.5) * 2,
-                y: (cy - 0.5) * 2,
-              };
-            } else if (!isFist && !isOneFinger && !isTwoFingers && !isThreeFingers) {
-              // 张开手掌：炸开成星尘。这里只设置目标状态，之后由粒子物理慢慢散开；
-              // 散开状态会一直保持（包括手移出画面），直到再次握拳才收回成树。
-              gsap.to(pinchStrengthRef, {
-                current: 0,
-                duration: 0.5,
-                ease: 'power2.out',
-              });
-                        isPinchingRef.current = false;
-                        setInteractionState('IDLE');
-                    }
-                } else {
-            // 没有手在画面里：保持当前形态（树或星尘），不要强行拉回
+              // 握拳：星尘聚拢成树，左右移动拳头还能带着树旋转
+              engine?.setBurstGoal(0);
+              if (lastFistXRef.current !== null) {
+                engine?.addRotation((palmBase.x - lastFistXRef.current) * -3.2);
+              }
+              lastFistXRef.current = palmBase.x;
+            } else {
+              lastFistXRef.current = null;
+              if (!isOneFinger && !isTwoFingers && !isThreeFingers) {
+                // 张开手掌：星尘散开
+                engine?.setBurstGoal(0.62);
+              }
+            }
+          } else {
+            // 没有手在画面里：保持当前形态
             reportGesture('—');
-            setInteractionState('IDLE');
-                }
+          }
         });
 
         handsRef.current = handsInstance;
@@ -1062,23 +506,23 @@ const GestureTree: React.FC = () => {
     initCamera();
 
     return () => {
-        isMounted = false;
-        handsRef.current = null;
-        if (handsInstance) {
-            try { handsInstance.close(); } catch {}
-        }
-        if (stream) stream.getTracks().forEach((t) => t.stop());
+      isMounted = false;
+      handsRef.current = null;
+      if (handsInstance) {
+        try {
+          handsInstance.close();
+        } catch {}
+      }
+      if (stream) stream.getTracks().forEach((t) => t.stop());
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // 3. 右下角摄像头预览 + 推理驱动：同一个 rAF 循环
-  //    - 每帧把摄像头画面画到预览画布（不依赖识别结果，画面始终可见）
-  //    - 同时把最新视频帧送给 Hands 推理（加忙闲锁，上一帧没算完就跳过）
+  // ---------- 预览 + 推理驱动：同一个 rAF 循环 ----------
   useEffect(() => {
     let rafId = 0;
     const tick = () => {
       drawPreview();
-
       const video = videoRef.current;
       const hands = handsRef.current;
       if (
@@ -1091,12 +535,12 @@ const GestureTree: React.FC = () => {
         inferenceBusyRef.current = true;
         lastInferenceAtRef.current = performance.now();
         sendCallsRef.current++;
-        hands.send({ image: video })
+        hands
+          .send({ image: video })
           .then(() => {
             sendDoneRef.current++;
           })
           .catch((err: any) => {
-            // 手势模型加载/推理失败时不影响摄像头画面预览，只在角标里提示
             if (!modelErrorRef.current) {
               modelErrorRef.current = true;
               setModelError(err?.message || 'hand model failed');
@@ -1106,7 +550,6 @@ const GestureTree: React.FC = () => {
             inferenceBusyRef.current = false;
           });
       }
-
       rafId = requestAnimationFrame(tick);
     };
     rafId = requestAnimationFrame(tick);
@@ -1114,9 +557,9 @@ const GestureTree: React.FC = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // 4. 运行诊断：每 300ms 汇总一次摄像头/模型状态，显示在右下角角标里，便于定位卡在哪一步
+  // ---------- 运行诊断（每 300ms 汇总一次，显示在右下角角标里） ----------
   useEffect(() => {
-    const id = setInterval(() => {
+    const id = window.setInterval(() => {
       const v = videoRef.current;
       const info = {
         sec: cameraActiveAtRef.current ? (performance.now() - cameraActiveAtRef.current) / 1000 : 0,
@@ -1126,224 +569,278 @@ const GestureTree: React.FC = () => {
         paused: v ? v.paused : true,
         readyState: v ? v.readyState : 0,
       };
-      (window as any).__gestureDebug = { ...info, modelReady: modelReadyRef.current, modelError: modelErrorRef.current };
+      (window as any).__gestureDebug = {
+        ...info,
+        modelReady: modelReadyRef.current,
+        modelError: modelErrorRef.current,
+        palette: paletteRef.current,
+        snowOn: snowOnRef.current,
+      };
       setDebugInfo(info);
     }, 300);
-    return () => clearInterval(id);
+    return () => window.clearInterval(id);
   }, []);
 
-  // 5. 背景音乐：Web Audio 实时合成的八音盒版 Jingle Bells（循环播放）
-  //    浏览器不允许无交互自动出声，所以先尝试 start()，同时监听页面首次点击/按键后再恢复播放
-  useEffect(() => {
-    const music = new BackgroundMusic();
-    musicRef.current = music;
-    music.start(); // 若浏览器允许自动播放则直接响；被拦截时会在首次交互后自动恢复
+  const badgeText =
+    modelError && !modelReady
+      ? 'MODEL ERROR'
+      : !modelReady
+      ? debugInfo.sec > 3 && debugInfo.sends === 0
+        ? 'CAMERA NO FRAMES'
+        : `LOADING MODEL… ${debugInfo.sec.toFixed(0)}s`
+      : handDetected
+      ? 'HAND DETECTED'
+      : 'CAMERA';
 
-    const tryAutoStart = () => {
-      if (musicOnRef.current) musicRef.current?.start();
-    };
-    window.addEventListener('pointerdown', tryAutoStart);
-    window.addEventListener('keydown', tryAutoStart);
-    return () => {
-      window.removeEventListener('pointerdown', tryAutoStart);
-      window.removeEventListener('keydown', tryAutoStart);
-      music.dispose();
-      musicRef.current = null;
-    };
-  }, []);
+  const dotClass = handDetected
+    ? 'hand'
+    : modelError && !modelReady
+    ? 'error'
+    : modelReady
+    ? 'ready'
+    : 'loading';
 
-  const toggleMusic = () => {
-    const next = !musicOnRef.current;
-    musicOnRef.current = next;
-    setMusicOn(next);
-    if (next) musicRef.current?.start();
-    else musicRef.current?.pause();
-  };
+  const accessibleLetter = [wish.recipient, wish.lines.replace(/\n/g, '，'), `——${wish.sender}`, wish.date]
+    .filter(Boolean)
+    .join('，');
 
-  const badgeText = modelError && !modelReady
-    ? 'MODEL ERROR'
-    : !modelReady
-    ? debugInfo.sec > 3 && debugInfo.sends === 0
-      ? 'CAMERA NO FRAMES'
-      : `LOADING MODEL… ${debugInfo.sec.toFixed(0)}s`
-    : handDetected
-    ? 'HAND DETECTED'
-    : 'CAMERA';
+  const dateYear = '2026';
 
   return (
-    <div className="relative w-full h-full bg-black">
-      <div ref={containerRef} className="absolute inset-0 z-0 overflow-hidden" />
-      {/* 摄像头源：不能 display:none，否则部分浏览器不会解码出可绘制帧；改为 1px 透明占位 */}
-      <video
-        ref={videoRef}
-        playsInline
-        muted
-        style={{
-          position: 'fixed',
-          top: 0,
-          left: 0,
-          width: 1,
-          height: 1,
-          opacity: 0,
-          pointerEvents: 'none',
-          zIndex: -1,
-        }}
-      />
+    <>
+      <main id="scene" ref={sceneRef} aria-label="粉色星尘圣诞树，伴随飘雪、烟花与圣诞祝福">
+        <div className="sky" />
+        <div className="hills hills-back" />
+        <div className="hills hills-front" />
+        <div className="ground-glow" />
+        <canvas id="universe" ref={universeRef} aria-hidden="true" />
+        <canvas id="magic" ref={magicRef} aria-hidden="true" />
 
-      {/* 右下角摄像头识别预览 */}
-      {cameraStatus === 'ACTIVE' && (
-        <div className="absolute bottom-6 right-6 z-20 pointer-events-none">
-          <div className="relative w-[240px] rounded-2xl overflow-hidden border border-white/20 bg-black/70 shadow-[0_8px_40px_rgba(0,0,0,0.7)] backdrop-blur-md">
-            {/* 镜像显示，让画面像照镜子一样自然；画布里的手部骨架随之同步镜像 */}
-            <div className="relative w-full aspect-[4/3] [transform:scaleX(-1)] bg-black">
-              <canvas ref={previewCanvasRef} className="absolute inset-0 w-full h-full" />
+        <div className="star" id="star" key={`star-${replayKey}`}>
+          <div className="star-halo" />
+          <i />
+          <i />
+          <i />
+          <b />
+        </div>
+
+        <header className="greeting-heading" key={`heading-${replayKey}`}>
+          <h1>Merry Christmas</h1>
+          <p>
+            愿你被温柔的光照亮 <span>·</span> {dateYear}
+          </p>
+        </header>
+
+        <div className="letter-accessible">{accessibleLetter}</div>
+
+        <nav className="controls" aria-label="页面控制">
+          <button
+            className="icon-button"
+            onClick={toggleMusic}
+            aria-label={musicOn ? '暂停音乐' : '播放音乐'}
+            title={musicOn ? '暂停音乐' : '播放音乐'}
+          >
+            <svg viewBox="0 0 24 24">
+              <path d="M11 5 6 9H3v6h3l5 4V5Z" />
+              {musicOn ? (
+                <path d="M15 8a6 6 0 0 1 0 8m3-11a10 10 0 0 1 0 14" />
+              ) : (
+                <path d="m16 9 5 6m0-6-5 6" />
+              )}
+            </svg>
+          </button>
+          <button className="icon-button" onClick={toggleFullscreen} aria-label="全屏欣赏" title="全屏欣赏">
+            <svg viewBox="0 0 24 24">
+              <path d="M8 3H3v5m13-5h5v5M3 16v5h5m13-5v5h-5" />
+            </svg>
+          </button>
+          <button
+            className="icon-button"
+            onClick={openSettings}
+            aria-label="定制祝福"
+            title="定制祝福"
+            aria-expanded={settingsOpen}
+          >
+            <svg viewBox="0 0 24 24">
+              <path d="M3 6h8m4 0h6M3 12h2m4 0h12M3 18h12m4 0h2" />
+              <circle cx="13" cy="6" r="2" />
+              <circle cx="7" cy="12" r="2" />
+              <circle cx="17" cy="18" r="2" />
+            </svg>
+          </button>
+        </nav>
+
+        <footer className="scene-footer" key={`footer-${replayKey}`}>
+          <button onClick={replay} aria-label="重播星光动画">
+            <svg viewBox="0 0 20 20">
+              <path d="M4 7a6 6 0 1 1 0 6M4 3v4h4" />
+            </svg>{' '}
+            重播
+          </button>
+          <span>·</span>
+          <span className="desktop-hint">拖动旋转</span>
+          <span className="mobile-hint">滑动旋转</span>
+          <span>·</span>
+          <span>点击星空，绽放烟花</span>
+        </footer>
+
+        <div className="gesture-hint" aria-hidden="true">
+          ✊ 聚树旋转 · 🖐 散开 · ☝️ 换色 · ✌️ 飘雪 · 🤟 烟花
+        </div>
+
+        {/* 右下角摄像头手势预览 */}
+        {cameraStatus === 'ACTIVE' && (
+          <div className="cam-preview">
+            <div className="cam-frame">
+              <canvas ref={previewCanvasRef} />
             </div>
-            <div className="absolute left-3 bottom-2 flex flex-col gap-0.5 px-2 py-0.5 rounded-lg bg-black/55 border border-white/10">
-              <div className="flex items-center gap-1.5">
-              <span
-                className={`inline-block w-1.5 h-1.5 rounded-full ${
-                  handDetected
-                    ? 'bg-green-400'
-                    : modelError && !modelReady
-                    ? 'bg-red-400'
-                    : modelReady
-                    ? 'bg-yellow-300/80'
-                    : 'bg-blue-400 animate-pulse'
-                }`}
-              />
-              <span className="text-[10px] font-mono tracking-wider text-white/80">
-                {badgeText}
-              </span>
+            <div className="cam-meta">
+              <div className="cam-meta-row">
+                <span className={`cam-dot ${dotClass}`} />
+                <span>{badgeText}</span>
               </div>
               {!modelReady && (
-                <span className="text-[9px] font-mono text-white/50">
-                  cam {debugInfo.frames}帧 · send {debugInfo.sends}/{debugInfo.done} · {debugInfo.paused ? 'paused' : 'playing'} rs{debugInfo.readyState}
+                <span className="cam-sub">
+                  cam {debugInfo.frames}帧 · send {debugInfo.sends}/{debugInfo.done} ·{' '}
+                  {debugInfo.paused ? 'paused' : 'playing'} rs{debugInfo.readyState}
                 </span>
               )}
-              {modelReady && (
-                <span className="text-[9px] font-mono text-emerald-300/90">
-                  手势: {gestureName}
-                </span>
-              )}
+              {modelReady && <span className="cam-gesture">手势: {gestureName}</span>}
             </div>
           </div>
-        </div>
-      )}
+        )}
 
-      <div className="absolute top-0 left-0 w-full h-full z-10 pointer-events-none p-6 flex flex-col justify-between">
-        <div className="flex justify-between items-start w-full">
-            <div className="bg-black/60 backdrop-blur-md p-4 rounded-xl border border-white/10 shadow-xl">
-                <h1 className="text-3xl font-bold text-transparent bg-clip-text bg-gradient-to-r from-yellow-200 via-yellow-400 to-yellow-600">
-                    Gesture Christmas Tree
-                </h1>
-                <div className="mt-2 text-sm text-gray-300 font-mono">
-                    <div className="flex items-center gap-2">
-                <span className="text-xl">✊</span>
-                <span>握拳形成圣诞树并旋转</span>
-                    </div>
-                    <div className="flex items-center gap-2 mt-1">
-                        <span className="text-xl">🖐️</span>
-                <span>张开手爆炸散开</span>
-              </div>
-              <div className="mt-3 pt-2 border-t border-white/10">
-                <div className="text-xs text-gray-400 mb-1">手指数量：</div>
-                <div className="flex items-center gap-2">
-                  <span className="text-xl">☝️</span>
-                  <span>1根手指切换颜色</span>
-                </div>
-                <div className="flex items-center gap-2 mt-1">
-                  <span className="text-xl">✌️</span>
-                  <span>2根手指飘雪</span>
-                </div>
-                <div className="flex items-center gap-2 mt-1">
-                  <span className="text-xl">🤟</span>
-                  <span>3根手指烟花</span>
-                </div>
-                    </div>
-                </div>
-            </div>
-
-          <div className="flex flex-col gap-2 items-end">
-            <div
-              className={`
-                flex items-center gap-2 px-4 py-2 rounded-full border backdrop-blur-md font-bold text-xs tracking-wider shadow-lg
-                ${cameraStatus === 'ACTIVE' ? 'border-green-500/30 bg-green-900/30 text-green-400' : ''}
-                ${cameraStatus === 'LOADING' ? 'border-blue-500/30 bg-blue-900/30 text-blue-400' : ''}
-                ${cameraStatus === 'ERROR' ? 'border-red-500/30 bg-red-900/30 text-red-400' : ''}
-              `}
-            >
-                <span className={`flex h-3 w-3 relative`}>
-                <span
-                  className={`animate-ping absolute inline-flex h-full w-full rounded-full opacity-75 ${
-                    cameraStatus === 'ACTIVE'
-                      ? 'bg-green-400'
-                      : cameraStatus === 'LOADING'
-                      ? 'bg-blue-400'
-                      : 'bg-red-400'
-                  }`}
-                ></span>
-                <span
-                  className={`relative inline-flex rounded-full h-3 w-3 ${
-                    cameraStatus === 'ACTIVE'
-                      ? 'bg-green-500'
-                      : cameraStatus === 'LOADING'
-                      ? 'bg-blue-500'
-                      : 'bg-red-500'
-                  }`}
-                ></span>
-                </span>
-              {cameraStatus === 'LOADING'
-                ? 'INITIALIZING VISION...'
-                : cameraStatus === 'ACTIVE'
-                ? 'VISION ACTIVE'
-                : 'VISION FAILED'}
-            </div>
-
-            <div className="px-4 py-2 rounded-full border border-purple-500/30 bg-purple-900/30 backdrop-blur-md font-bold text-xs tracking-wider shadow-lg text-purple-300">
-              当前主题: {currentTheme}
-            </div>
-
-            <button
-              onClick={toggleMusic}
-              className={`
-                pointer-events-auto cursor-pointer px-4 py-2 rounded-full border backdrop-blur-md font-bold text-xs tracking-wider shadow-lg transition-colors
-                ${musicOn
-                  ? 'border-cyan-400/40 bg-cyan-900/30 text-cyan-300 hover:bg-cyan-800/40'
-                  : 'border-white/15 bg-black/40 text-white/50 hover:bg-white/10'}
-              `}
-            >
-              {musicOn ? '🎵 音乐：开' : '🔇 音乐：关'}
-            </button>
-            </div>
-        </div>
-
-        <div
-          className={`
-            absolute top-10 left-1/2 transform -translate-x-1/2
-            transition-all duration-500 ease-out pointer-events-none
-            ${interactionState === 'PINCHING' ? 'scale-110 opacity-100' : 'scale-50 opacity-0'}
-        `}
-        >
-             <div className="text-6xl font-black text-yellow-100 drop-shadow-[0_0_30px_rgba(255,215,0,0.8)] tracking-tighter mix-blend-screen">
-                 MERRY CHRISTMAS
-             </div>
+        <div id="toast" role="status" className={toast ? 'show' : ''}>
+          {toast || ''}
         </div>
 
         {errorMessage && (
-            <div className="self-center bg-red-950/90 text-white p-6 rounded-xl border border-red-500 shadow-2xl pointer-events-auto max-w-md text-center">
-                <div className="text-4xl mb-2">⚠️</div>
-                <h3 className="font-bold text-lg mb-2">System Error</h3>
-                <p className="text-red-200 mb-4">{errorMessage}</p>
-                <button 
-                    onClick={() => window.location.reload()}
-                    className="bg-white/10 hover:bg-white/20 text-white px-4 py-2 rounded transition-colors w-full font-bold"
-                >
-                    RETRY
-                </button>
-            </div>
+          <div className="cam-error">
+            <div className="cam-error-icon">⚠️</div>
+            <h3>System Error</h3>
+            <p>{errorMessage}</p>
+            <button className="retry-btn" onClick={() => window.location.reload()}>
+              RETRY
+            </button>
+          </div>
         )}
-      </div>
-    </div>
+
+        {/* 摄像头源：不能 display:none，否则部分浏览器不会解码出可绘制帧；改为 1px 透明占位 */}
+        <video
+          ref={videoRef}
+          playsInline
+          muted
+          style={{
+            position: 'fixed',
+            top: 0,
+            left: 0,
+            width: 1,
+            height: 1,
+            opacity: 0,
+            pointerEvents: 'none',
+            zIndex: -1,
+          }}
+        />
+
+        <audio
+          ref={audioRef}
+          src={`${import.meta.env.BASE_URL}assets/christmas.m4a`}
+          loop
+          preload="auto"
+          onPlay={() => setMusicOn(true)}
+          onPause={() => setMusicOn(false)}
+        />
+      </main>
+
+      {settingsOpen && (
+        <>
+          <div className="panel-backdrop" onClick={closeSettings} />
+          <aside className="settings" aria-label="定制圣诞祝福" aria-modal="true" role="dialog">
+            <div className="panel-heading">
+              <div>
+                <span className="eyebrow">A LITTLE CHRISTMAS MAGIC</span>
+                <h2>把星光，送给你</h2>
+              </div>
+              <button className="close" onClick={closeSettings} aria-label="关闭设置">
+                ×
+              </button>
+            </div>
+            <p className="panel-intro">写下祝福，让它在星光里慢慢浮现。</p>
+            <form onSubmit={submitWish}>
+              <label htmlFor="recipient">收信人</label>
+              <input
+                id="recipient"
+                maxLength={14}
+                value={draftRecipient}
+                onChange={(e) => setDraftRecipient(e.target.value)}
+                autoComplete="off"
+              />
+              <label htmlFor="wish">
+                你的祝福 <span>每行一句</span>
+              </label>
+              <textarea
+                id="wish"
+                rows={3}
+                maxLength={70}
+                value={draftLines}
+                onChange={(e) => setDraftLines(e.target.value)}
+              />
+              <div className="form-row">
+                <div>
+                  <label htmlFor="sender">落款</label>
+                  <input
+                    id="sender"
+                    value={draftSender}
+                    maxLength={14}
+                    onChange={(e) => setDraftSender(e.target.value)}
+                  />
+                </div>
+                <div>
+                  <label htmlFor="wishDate">日期</label>
+                  <input
+                    id="wishDate"
+                    value={draftDate}
+                    maxLength={16}
+                    onChange={(e) => setDraftDate(e.target.value)}
+                  />
+                </div>
+              </div>
+              <fieldset>
+                <legend>星光颜色</legend>
+                <div className="colors">
+                  {PALETTES.map((c) => (
+                    <button
+                      key={c}
+                      type="button"
+                      className={`swatch ${palette === c ? 'selected' : ''}`}
+                      aria-label={PALETTE_NAMES[c]}
+                      aria-pressed={palette === c}
+                      style={{ '--swatch': SWATCH_HEX[c] } as React.CSSProperties}
+                      onClick={() => applyPalette(c, false)}
+                    />
+                  ))}
+                  <span>{PALETTE_NAMES[palette]}</span>
+                </div>
+              </fieldset>
+              <label className="toggle-row" htmlFor="fireworksToggle">
+                自动烟花
+                <input
+                  id="fireworksToggle"
+                  type="checkbox"
+                  checked={autoFireworks}
+                  onChange={(e) => setAutoFireworks(e.target.checked)}
+                />
+                <span className="toggle" />
+              </label>
+              <button className="primary" type="submit">
+                点亮这份祝福
+              </button>
+              <p className="saved-note">祝福将保存在当前浏览器中</p>
+            </form>
+          </aside>
+        </>
+      )}
+    </>
   );
 };
 

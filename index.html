@@ -1,30 +1,21 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="zh-CN">
   <head>
     <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Gesture Christmas Tree</title>
-    <script src="https://cdn.tailwindcss.com"></script>
-    <!-- Three.js CDN -->
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/0.160.0/three.min.js" crossorigin="anonymous"></script>
-    <!-- MediaPipe Dependencies - Load in order (本地文件，不走 CDN，加载更快更稳) -->
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#08080d" />
+    <title>星光圣诞 · Merry Christmas</title>
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 80 80'%3E%3Ctext y='.9em' font-size='70'%3E%E2%9C%A8%3C/text%3E%3C/svg%3E"
+    />
+    <!-- MediaPipe Dependencies - 本地文件，不走 CDN，加载更快更稳 -->
     <script src="/mediapipe/hands/control_utils.js"></script>
     <script src="/mediapipe/hands/drawing_utils.js"></script>
     <script src="/mediapipe/hands/hands.js"></script>
-    <script>
-      // Ensure Camera is available globally
-      window.addEventListener('load', () => {
-        if (typeof Camera === 'undefined' && typeof window.Camera === 'undefined') {
-          console.warn('MediaPipe Camera not found in expected location');
-        }
-      });
-    </script>
-    <style>
-      body { margin: 0; overflow: hidden; background-color: #050505; }
-    </style>
-</head>
+  </head>
   <body>
     <div id="root"></div>
-  <script type="module" src="/index.tsx"></script>
-</body>
+    <script type="module" src="/index.tsx"></script>
+  </body>
 </html>
